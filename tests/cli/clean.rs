@@ -768,7 +768,11 @@ fn before_is_exclusive_at_local_midnight() -> Result<()> {
     let midnight = 1735660800_u64;
     for ts in [midnight - 1, midnight, midnight + 1] {
         let path = f.file(&format!("cache/2024-12/{ts}"), 12)?;
-        fs::File::open(path)?.set_modified(UNIX_EPOCH + Duration::from_secs(ts))?;
+        // Windows 的 SetFileTime 需要 FILE_WRITE_ATTRIBUTES，只读句柄会报 Access denied。
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)?
+            .set_modified(UNIX_EPOCH + Duration::from_secs(ts))?;
     }
     for before in ["2025-01-01", "2025-01-01T00:00:00", "1735660800"] {
         let r = json(run_clean(
