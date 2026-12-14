@@ -9,14 +9,22 @@ pub mod clean;
 pub mod clean_plan;
 pub mod contact;
 pub mod emoji;
+pub mod extras;
 pub mod favorite;
+pub mod image_dat;
 pub mod message;
 pub mod message_attachment;
+pub mod relations;
+pub mod report;
 pub mod resource;
 pub mod session;
+pub mod sns;
+mod state;
 pub mod stats;
 pub mod storage;
 pub mod storage_snapshot;
+pub mod voice;
+pub mod watch;
 
 use crate::core::{accounts::Db, cache, keystore::Store, paths::outside_source};
 use anyhow::{Context, Result};
@@ -59,7 +67,7 @@ pub fn open_readonly(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-fn has_table(db: &Connection, name: &str) -> rusqlite::Result<bool> {
+pub(crate) fn has_table(db: &Connection, name: &str) -> rusqlite::Result<bool> {
     db.query_row("SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE)", [name], |r| r.get(0))
 }
 
@@ -68,12 +76,25 @@ pub fn write_export(
     out: &Path,
     write: impl FnOnce(&mut fs::File) -> Result<()>,
 ) -> Result<()> {
+    write_export_with_policy(root, out, false, write)
+}
+
+fn write_export_with_policy(
+    root: &Path,
+    out: &Path,
+    no_overwrite: bool,
+    write: impl FnOnce(&mut fs::File) -> Result<()>,
+) -> Result<()> {
     let path = outside_source(root, out)?;
     let dir = path.parent().context("导出路径缺少父目录")?;
     fs::create_dir_all(dir)?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     write(tmp.as_file_mut())?;
-    tmp.persist(path)?;
+    if no_overwrite {
+        tmp.persist_noclobber(path)?;
+    } else {
+        tmp.persist(path)?;
+    }
     Ok(())
 }
 
@@ -96,18 +117,28 @@ fn bounded_window(frame: &[u8]) -> Option<bool> {
 }
 
 pub fn decode_wcdb_text(value: ValueRef<'_>, compression_type: Option<i64>) -> String {
+    decode_checked(value, compression_type).0
+}
+
+fn decode_checked(value: ValueRef<'_>, compression_type: Option<i64>) -> (String, bool) {
+    fn text(bytes: &[u8]) -> (String, bool) {
+        let value = String::from_utf8_lossy(bytes);
+        let failed = matches!(value, std::borrow::Cow::Owned(_));
+        (value.into_owned(), failed)
+    }
     let bytes = match value {
         ValueRef::Text(b) | ValueRef::Blob(b) => b,
-        _ => return String::new(),
+        ValueRef::Null => return (String::new(), false),
+        _ => return (String::new(), true),
     };
     if compression_type != Some(4) && !bytes.starts_with(ZSTD_MAGIC) {
-        return String::from_utf8_lossy(bytes).into_owned();
+        return text(bytes);
     }
     if bounded_window(bytes) != Some(true) {
-        return String::new();
+        return (String::new(), true);
     }
     let Ok(decoder) = ruzstd::decoding::StreamingDecoder::new(bytes) else {
-        return String::new();
+        return (String::new(), true);
     };
     let mut output = Vec::new();
     if decoder
@@ -116,14 +147,29 @@ pub fn decode_wcdb_text(value: ValueRef<'_>, compression_type: Option<i64>) -> S
         .is_err()
         || output.len() > TEXT_LIMIT
     {
-        return String::new();
+        return (String::new(), true);
     }
-    String::from_utf8_lossy(&output).into_owned()
+    text(&output)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_destination_created_while_writing_is_preserved() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("source");
+        fs::create_dir(&root)?;
+        let out = dir.path().join("file");
+        let result = write_export_with_policy(&root, &out, true, |_| {
+            fs::write(&out, "keep")?;
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read_to_string(out)?, "keep");
+        Ok(())
+    }
 
     #[test]
     fn wcdb_text_handles_lossy_input_truncation_and_expansion() {

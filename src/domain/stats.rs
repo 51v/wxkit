@@ -1,21 +1,24 @@
 use super::{
     contact::ContactBook,
-    message::{visit_shards, Sample},
+    message::{visit_shards, Sample, SeenServers},
     Databases,
 };
 use anyhow::Result;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Default)]
 struct Counts {
     total: u64,
     sent: u64,
+    unknown: u64,
 }
 
 #[derive(Clone, Default)]
 struct Stats {
     counts: Counts,
+    offset: i64,
+    decode_errors: u64,
     by_hour: [u64; 24],
     by_type: BTreeMap<&'static str, u64>,
     // 全局按会话分组；单会话按发送者分组，None 表示未知发送者。
@@ -25,9 +28,13 @@ struct Stats {
 impl Stats {
     fn count(&mut self, msg: Sample<'_>, single: bool) {
         let sent = u64::from(msg.is_self);
+        let unknown = u64::from(msg.sender.is_none());
+        self.counts.unknown += unknown;
+        self.decode_errors += u64::from(msg.decode_error);
         self.counts.total += 1;
         self.counts.sent += sent;
-        self.by_hour[(msg.create_time.rem_euclid(86_400) / 3600) as usize] += 1;
+        self.by_hour[((msg.create_time.rem_euclid(86_400) + self.offset).rem_euclid(86_400) / 3600)
+            as usize] += 1;
         *self.by_type.entry(msg.msg_type).or_default() += 1;
         let key = if single {
             msg.sender.map(str::to_owned)
@@ -37,6 +44,7 @@ impl Stats {
         let counts = self.ranking.entry(key).or_default();
         counts.total += 1;
         counts.sent += sent;
+        counts.unknown += unknown;
     }
 }
 
@@ -47,27 +55,33 @@ pub fn query(
     since: Option<i64>,
     until: Option<i64>,
     top: usize,
+    tz: Option<&str>,
 ) -> Result<Value> {
-    let chat = chat
-        .map(|q| -> Result<&str> { Ok(book.resolve_chat(q)?.map_or(q, |c| &c.username)) })
+    let username = chat
+        .map(|q| crate::cli::resolve_chat_username(dbs, book, q))
         .transpose()?;
-    let mut stats = Stats::default();
-    let mut seen = HashSet::new();
+    let chat = username.as_deref();
+    let mut stats = Stats {
+        offset: super::message::parse_offset(tz)?.whole_seconds().into(),
+        ..Default::default()
+    };
+    let mut seen = SeenServers::default();
     let skipped = visit_shards(dbs, book, |shard| {
         let mut next = stats.clone();
-        let mut ids = HashSet::new();
+        let mut ids = SeenServers::default();
         shard.samples(chat, since, until, |msg| {
-            if msg.server_id == 0 || (!seen.contains(&msg.server_id) && ids.insert(msg.server_id)) {
+            if ids.accept(&seen, msg.username, msg.server_id) {
                 next.count(msg, chat.is_some());
             }
         })?;
-        seen.extend(ids);
+        seen.merge(ids);
         stats = next;
         Ok(())
     })?;
     let mut result = json!({
         "total_messages":stats.counts.total, "sent_messages":stats.counts.sent,
-        "received_messages":stats.counts.total-stats.counts.sent, "by_type":stats.by_type,
+        "since":since,"until":until,"tz":super::message::timezone(tz)?,"decode_error_count":stats.decode_errors,
+        "received_messages":stats.counts.total-stats.counts.sent-stats.counts.unknown,"unknown_sender":stats.counts.unknown, "by_type":stats.by_type,
         "by_hour":stats.by_hour, "skipped_shards":skipped,
     });
     let mut ranking: Vec<_> = stats.ranking.into_iter().collect();
@@ -83,7 +97,7 @@ pub fn query(
             .into_iter()
             .map(|(sender, counts)| json!({
                 "sender_username":sender, "sender_name":sender.as_deref().map(|s| book.name(s)),
-                "is_self":counts.sent>0, "count":counts.total,
+                "sender_role":super::message::role(sender.as_deref(),counts.sent>0),"is_self":counts.sent>0, "count":counts.total,
             }))
             .collect::<Vec<_>>());
     } else {
@@ -91,7 +105,7 @@ pub fn query(
         result["top_chats"] = json!(ranking.into_iter().map(|(name, counts)| {
             let username = name.expect("全局统计使用会话标识");
             json!({"username":username, "display_name":book.name(&username), "is_group":username.ends_with("@chatroom"),
-                "count":counts.total, "sent_count":counts.sent, "received_count":counts.total-counts.sent})
+                "count":counts.total, "sent_count":counts.sent, "received_count":counts.total-counts.sent-counts.unknown,"unknown_sender":counts.unknown})
         }).collect::<Vec<_>>());
     }
     Ok(result)
@@ -110,6 +124,7 @@ mod tests {
                     username: "room",
                     sender: None,
                     is_self: false,
+                    decode_error: false,
                     server_id: 0,
                     create_time: ts,
                     msg_type: "text",

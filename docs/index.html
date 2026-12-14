@@ -11,9 +11,27 @@
 <h2>实用教程（中文）</h2>
 <ol>
 <li><a href="blog/wechat-4x-export-chats.html">微信 4.x 聊天记录导出</a> — 不降级、不上传、一条命令。</li>
-<li><a href="blog/wechat-80gb-cleanup.html">微信占了 80GB 怎么清</a> — 先盘点，再清理，全程可撤销。</li>
+<li><a href="blog/wechat-80gb-cleanup.html">微信占了 80GB 怎么清</a> — 先预览，再隔离，回收前可还原。</li>
 <li><a href="blog/agent-wechat-mcp.html">让 Claude / Codex 直接查你的微信数据</a> — 内置 MCP 服务器。</li>
 </ol>
+<h2>Agent 接入（MCP + Skill）</h2>
+<p>推荐同时启用两者。MCP 提供 38 个工具，先查 <code>status</code>，多账号可用 <code>wxid</code> 切换。<a href="https://github.com/liusheng22/skills/tree/main/skills/wxkit">wxkit Agent Skill</a> 提供每日简报、跨群检索与分析、磁盘清理前确认和离线报告等工作流。</p>
+<p>安装 Skill</p>
+<pre style="white-space:pre-wrap"><code>npx skills add liusheng22/skills --skill wxkit</code></pre>
+<p>在客户端配置 <code>wxkit mcp</code></p>
+<pre style="white-space:pre-wrap"><code>{
+  "mcpServers": {
+    "wxkit": { "command": "wxkit", "args": ["mcp"] }
+  }
+}</code></pre>
+<h2>功能指南</h2>
+<ul>
+<li><a href="https://github.com/liusheng22/wxkit/blob/main/docs/prompts.md">场景提示词手册</a></li>
+<li><a href="https://github.com/liusheng22/wxkit/blob/main/README.md#多会话检索与逐条核对">朋友圈画廊与图片解密</a> · <code>sns export</code> / <code>media decrypt</code></li>
+<li><a href="https://github.com/liusheng22/wxkit/blob/main/README.md#离线分析与增量查询">统计报表、专项汇总与关系分析</a> · <code>report</code> / <code>extras</code> / <code>relations</code></li>
+<li><a href="https://github.com/liusheng22/wxkit/blob/main/docs/architecture.md#业务查询与对外接口">本地监听与 HTTP 服务</a> · <code>watch</code> / <code>serve</code></li>
+<li><a href="https://github.com/liusheng22/wxkit/blob/main/docs/compatibility-and-risk.md">微信版本兼容性与操作风险</a></li>
+</ul>
 <h2>Reference</h2>
 <p><a href="https://github.com/liusheng22/wxkit">Repository</a> ·
 <a href="https://github.com/liusheng22/wxkit/blob/main/docs/media-mapping.md">Media resource mapping</a> ·

@@ -1,19 +1,33 @@
-use super::{contact::ContactBook, decode_wcdb_text, write_export, Databases};
-use crate::core::accounts::Scope;
+use super::{contact::ContactBook, decode_checked, Databases};
+#[path = "export_html.rs"]
+pub mod export;
+#[path = "message_rich.rs"]
+mod rich;
+use crate::core::{accounts::Scope, msg_index};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params_from_iter, Connection, Row};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{
-    collections::{BTreeMap, HashMap, HashSet},
-    io::{BufWriter, Write},
-    path::Path,
-};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 use time::{
     format_description::well_known::Rfc3339, macros::format_description, Date, OffsetDateTime,
     PrimitiveDateTime, UtcOffset,
 };
 
+pub fn table_exists(dbs: &Databases<'_>, query: &str) -> bool {
+    let table = table_name(query);
+    dbs.dbs
+        .iter()
+        .filter(|d| d.category == "message" && Scope::Chat.includes(&d.rel_path))
+        .any(|d| {
+            dbs.read(&d.rel_path, |db| {
+                Ok(super::has_table(db, &table)?
+                    || (is_message_table(query) && super::has_table(db, query)?))
+            })
+            .unwrap_or(false)
+        })
+}
 pub fn table_name(username: &str) -> String {
     format!("Msg_{:x}", md5::compute(username.as_bytes()))
 }
@@ -68,8 +82,12 @@ pub enum Kind {
     Card,
     Location,
     File,
+    Transfer,
+    #[value(alias = "red_packet")]
+    RedPacket,
     Quote,
     Miniprogram,
+    #[value(alias = "chat_history")]
     ChatHistory,
     Link,
     System,
@@ -88,6 +106,8 @@ impl Kind {
             Self::Card => "card",
             Self::Location => "location",
             Self::File => "file",
+            Self::Transfer => "transfer",
+            Self::RedPacket => "red_packet",
             Self::Quote => "quote",
             Self::Miniprogram => "miniprogram",
             Self::ChatHistory => "chat_history",
@@ -101,6 +121,8 @@ impl Kind {
 
 #[derive(Default)]
 pub struct PageOptions<'a> {
+    pub no_index: bool,
+    pub content_only: bool,
     pub chats: &'a [String],
     pub kinds: &'a [Kind],
     pub senders: &'a [String],
@@ -116,17 +138,33 @@ impl Query<'_> {
     }
 }
 
-pub fn time_range(since: Option<&str>, until: Option<&str>) -> Result<(Option<i64>, Option<i64>)> {
-    time_range_in_offset(since, until, None)
-}
-
 pub fn time_range_in_offset(
     since: Option<&str>,
     until: Option<&str>,
     offset: Option<&str>,
 ) -> Result<(Option<i64>, Option<i64>)> {
-    let offset = match offset.map(str::trim) {
-        None => UtcOffset::UTC,
+    let offset = parse_offset(offset)?;
+    let since = since.map(|s| timestamp(s, false, offset)).transpose()?;
+    let until = until.map(|s| timestamp(s, true, offset)).transpose()?;
+    ensure!(
+        !matches!((since, until), (Some(a), Some(b)) if a > b),
+        "--since 晚于 --until"
+    );
+    Ok((since, until))
+}
+
+pub fn timezone(offset: Option<&str>) -> Result<String> {
+    let value = parse_offset(offset)?;
+    if value.is_utc() {
+        return Ok("UTC".into());
+    }
+    Ok(value.format(format_description!(
+        "[offset_hour sign:mandatory]:[offset_minute]"
+    ))?)
+}
+pub(crate) fn parse_offset(offset: Option<&str>) -> Result<UtcOffset> {
+    Ok(match offset.map(str::trim) {
+        None => UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC),
         Some(value) if value.eq_ignore_ascii_case("UTC") || value.eq_ignore_ascii_case("Z") => {
             UtcOffset::UTC
         }
@@ -146,39 +184,51 @@ pub fn time_range_in_offset(
             let sign = if *sign == b'-' { -1 } else { 1 };
             UtcOffset::from_hms(sign * pair(hour), sign * pair(minute), 0)?
         }
-    };
-    let since = since.map(|s| timestamp(s, false, offset)).transpose()?;
-    let until = until.map(|s| timestamp(s, true, offset)).transpose()?;
-    ensure!(
-        !matches!((since, until), (Some(a), Some(b)) if a > b),
-        "--since 晚于 --until"
-    );
-    Ok((since, until))
+    })
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 pub struct Message {
+    pub sender_role: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_display_name: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub decode_error: bool,
+    pub raw_type: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revoke_basis: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forwarded_count: Option<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub forwarded_items: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched_field: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched_snippet: Option<String>,
     pub(crate) chat_username: String,
-    chat_name: String,
+    pub(super) chat_name: String,
     pub(crate) local_id: i64,
     pub(crate) server_id: i64,
-    sort_seq: i64,
+    pub(crate) sort_seq: i64,
     pub(crate) create_time: i64,
-    sender_username: Option<String>,
-    sender_name: Option<String>,
-    is_self: bool,
-    base_type: u32,
-    sub_type: u32,
+    pub(crate) sender_username: Option<String>,
+    pub(crate) sender_name: Option<String>,
+    pub(crate) is_self: bool,
+    pub(crate) base_type: u32,
+    pub(crate) sub_type: u32,
     pub(crate) msg_type: &'static str,
     #[serde(skip)]
+    label: &'static str,
     pub(crate) source_shard: String,
-    content: String,
+    pub(crate) content: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    raw: Option<String>,
+    pub(crate) raw: Option<String>,
 }
 
 // 微信消息使用的少量文本元素。CDATA 保留字面值，普通元素还原 XML 实体。
-fn element<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
+pub(super) fn element<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
     let open = format!("<{tag}");
     let mut rest = xml;
     while let Some((_, tail)) = rest.split_once(&open) {
@@ -221,6 +271,8 @@ fn classify(base: u32, sub: u32) -> (&'static str, &'static str) {
         (42 | 66, _) => ("card", "名片"),
         (48, _) => ("location", "位置"),
         (49, 6) => ("file", "文件"),
+        (49, 2000) => ("transfer", "转账"),
+        (49, 2001) => ("red_packet", "红包"),
         (49, 57) => ("quote", "引用"),
         (49, 33 | 36) => ("miniprogram", "小程序"),
         (49, 19) => ("chat_history", "聊天记录"),
@@ -238,6 +290,17 @@ fn summarize(base: u32, body: &str, label: &str) -> String {
     let mut parts = Vec::new();
     if base == 49 {
         let app = element(body, "appmsg").unwrap_or(body);
+        if matches!(label, "转账" | "红包") {
+            let pay = element(app, "wcpayinfo").unwrap_or(app);
+            parts.push(format!("[{label}]"));
+            for tag in ["feedesc", "pay_memo", "sendertitle", "receivertitle"] {
+                parts.extend(tag_text(pay, tag));
+            }
+            if parts.len() == 1 {
+                parts.extend(tag_text(app, "title"));
+            }
+            return parts.join(" ");
+        }
         for tag in ["title", "des", "url"] {
             if let Some(text) = tag_text(app, tag) {
                 parts.push(text);
@@ -313,12 +376,22 @@ struct Conversation<'a> {
     source_shard: &'a str,
 }
 
-fn raw_body(row: &Row<'_>) -> rusqlite::Result<String> {
-    let raw = decode_wcdb_text(row.get_ref(6)?, row.get(8)?);
-    if raw.is_empty() {
-        Ok(decode_wcdb_text(row.get_ref(7)?, None))
+fn raw_body(row: &Row<'_>) -> rusqlite::Result<(String, bool)> {
+    let (raw, failed) = decode_checked(row.get_ref(6)?, row.get(8)?);
+    if !raw.is_empty() {
+        return Ok((raw, failed));
+    }
+    let (other, error) = decode_checked(row.get_ref(7)?, None);
+    Ok((other, error || failed))
+}
+
+pub(super) fn role(sender: Option<&str>, own: bool) -> &'static str {
+    if sender.is_none_or(|s| s.trim().is_empty()) {
+        "unknown"
+    } else if own {
+        "self"
     } else {
-        Ok(raw)
+        "other"
     }
 }
 
@@ -333,7 +406,7 @@ impl Conversation<'_> {
         Ok(id
             .and_then(|id| self.senders.get(&id))
             .map(String::as_str)
-            .filter(|s| !s.is_empty()))
+            .filter(|s| !s.trim().is_empty()))
     }
 
     fn message(
@@ -342,10 +415,11 @@ impl Conversation<'_> {
         query: &Query<'_>,
         kinds: &[Kind],
         senders: &[String],
+        only: bool,
     ) -> rusqlite::Result<Option<Message>> {
         let (base, sub) = packed_type(row)?;
         let accepts = |kind| kinds.is_empty() || kinds.iter().any(|filter| filter.name() == kind);
-        if (base != 49 || sub != 0) && !accepts(classify(base, sub).0) {
+        if base != 10000 && (base != 49 || sub != 0) && !accepts(classify(base, sub).0) {
             return Ok(None);
         }
         let sender = self.sender(row)?;
@@ -362,7 +436,7 @@ impl Conversation<'_> {
         if !senders.is_empty() && sender.map_or(!group, |sender| !matches_sender(sender)) {
             return Ok(None);
         }
-        let raw = raw_body(row)?;
+        let (raw, decode_error) = raw_body(row)?;
         let (sender, body) = sender_body(&raw, sender, group);
         if !senders.is_empty() && !sender.is_some_and(matches_sender) {
             return Ok(None);
@@ -372,12 +446,43 @@ impl Conversation<'_> {
             return Ok(None);
         }
         let content = summarize(base, body, label);
-        if query.keyword.as_ref().is_some_and(|k| {
-            !content.to_lowercase().contains(k) && !body.to_lowercase().contains(k)
-        }) {
-            return Ok(None);
-        }
+        let meta = rich::meta(msg_type, body);
+        let forwarded_items = if msg_type == "chat_history" {
+            rich::forwarded(body)
+        } else {
+            vec![]
+        };
+        let (matched_field, matched_snippet) = if let Some(key) = &query.keyword {
+            let Some((k, s)) =
+                rich::find(key, only, &content, body, &forwarded_items, meta.as_ref())
+            else {
+                return Ok(None);
+            };
+            (Some(k), Some(s))
+        } else {
+            (None, None)
+        };
+        let own = sender.is_some_and(|s| is_self(self.wxid, s));
+        let group_display_name = sender.filter(|_| group).map(|s| {
+            self.book
+                .card(self.username, s)
+                .unwrap_or_else(|| self.book.name(s))
+                .to_owned()
+        });
         Ok(Some(Message {
+            sender_role: role(sender, own),
+            decode_error,
+            meta,
+            matched_field,
+            matched_snippet,
+            raw_type: row.get(4)?,
+            revoke_basis: revoke_basis(base, body),
+            forwarded_count: (msg_type == "chat_history").then_some(forwarded_items.len()),
+            forwarded_items,
+            sender_name: group_display_name
+                .clone()
+                .or_else(|| sender.map(|s| self.book.name(s).to_owned())),
+            group_display_name,
             chat_username: self.username.to_owned(),
             chat_name: self.name.to_owned(),
             local_id: row.get(0)?,
@@ -387,42 +492,57 @@ impl Conversation<'_> {
             base_type: base,
             sub_type: sub,
             msg_type,
+            label,
             source_shard: self.source_shard.to_owned(),
             content,
-            is_self: sender.is_some_and(|s| is_self(self.wxid, s)),
-            sender_name: sender.map(|s| self.book.get(s).map_or(s, |c| &c.display_name).to_owned()),
+            is_self: own,
             sender_username: sender.map(str::to_owned),
             raw: query.raw.then_some(raw),
         }))
     }
 }
 
-fn body_type(base: u32, sub: u32, body: &str) -> (&'static str, &'static str) {
-    let sub = if base == 49 && sub == 0 {
-        element(body, "type")
-            .and_then(|s| s.parse().ok())
+fn effective_subtype(base: u32, sub: u32, body: &str) -> u32 {
+    if base == 49 && sub == 0 {
+        tag_text(body, "type")
+            .and_then(|s| s.trim().parse().ok())
             .unwrap_or(0)
     } else {
         sub
-    };
-    classify(base, sub)
+    }
 }
 
-type Order = (i64, i64, i64, String, i64);
+fn body_type(base: u32, sub: u32, body: &str) -> (&'static str, &'static str) {
+    if revoke_basis(base, body).is_some() {
+        return ("revoke", "撤回消息");
+    }
+    classify(base, effective_subtype(base, sub, body))
+}
+
+type Order = (i64, i64, i64, String, i64, String);
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Identity {
     Server(String, i64),
-    Local(String, i64, i64, i64),
+    Local(String, String, i64),
 }
+// 仅供分析排序，增量消费位置由 Progress 按分片记录。
+pub(super) type Position = (i64, i64, i64, i64);
 impl Message {
+    pub(super) fn position(&self) -> Position {
+        (
+            self.create_time,
+            self.sort_seq,
+            self.server_id,
+            self.local_id,
+        )
+    }
     fn identity(&self) -> Identity {
         if self.server_id != 0 {
             Identity::Server(self.chat_username.clone(), self.server_id)
         } else {
             Identity::Local(
                 self.chat_username.clone(),
-                self.create_time,
-                self.sort_seq,
+                self.source_shard.clone(),
                 self.local_id,
             )
         }
@@ -434,6 +554,7 @@ impl Message {
             self.local_id,
             self.chat_username.clone(),
             self.server_id,
+            self.source_shard.clone(),
         )
     }
 }
@@ -472,7 +593,7 @@ impl Window {
     }
 }
 
-pub(super) struct Shard<'a> {
+pub(crate) struct Shard<'a> {
     db: &'a Connection,
     book: &'a ContactBook,
     wxid: &'a str,
@@ -485,6 +606,7 @@ pub(super) struct Sample<'a> {
     pub username: &'a str,
     pub sender: Option<&'a str>,
     pub is_self: bool,
+    pub decode_error: bool,
     pub server_id: i64,
     pub create_time: i64,
     pub msg_type: &'static str,
@@ -502,6 +624,7 @@ enum Ids<'a> {
     Any,
     Server(&'a [i64]),
     Local(i64),
+    Revokes,
 }
 
 #[derive(Clone, Copy)]
@@ -512,6 +635,7 @@ struct Scan<'a> {
     until: Option<i64>,
     ids: Ids<'a>,
     ordered: bool,
+    candidates: Option<&'a msg_index::Candidates>,
 }
 
 fn scan_for<'a>(
@@ -526,6 +650,7 @@ fn scan_for<'a>(
         until: query.until,
         ids: query.server_ids.map_or(Ids::Any, Ids::Server),
         ordered: true,
+        candidates: None,
     }
 }
 
@@ -542,6 +667,7 @@ fn row_order(chat: &Conversation<'_>, row: &Row<'_>) -> rusqlite::Result<Order> 
         row.get(0)?,
         chat.username.to_owned(),
         row.get(1)?,
+        chat.source_shard.to_owned(),
     ))
 }
 
@@ -549,9 +675,23 @@ impl Shard<'_> {
     fn scan_rows(
         &self,
         scan: Scan<'_>,
+        visit: impl FnMut(&Conversation<'_>, &Row<'_>) -> Result<bool>,
+    ) -> Result<()> {
+        self.scan_after(scan, None, false, visit)
+    }
+
+    fn scan_after(
+        &self,
+        scan: Scan<'_>,
+        positions: Option<&BTreeMap<String, Progress>>,
+        baseline: bool,
         mut visit: impl FnMut(&Conversation<'_>, &Row<'_>) -> Result<bool>,
     ) -> Result<()> {
-        let order = if scan.ordered {
+        let order = if baseline {
+            "ORDER BY local_id DESC LIMIT 256"
+        } else if positions.is_some() {
+            "ORDER BY local_id"
+        } else if scan.ordered {
             "ORDER BY create_time DESC, 3 DESC, local_id DESC, 2 DESC"
         } else {
             ""
@@ -570,6 +710,7 @@ impl Shard<'_> {
                 bindings.push(id);
                 "AND local_id = ?3".to_owned()
             }
+            Ids::Revokes => "AND (local_type & 4294967295) IN (10000,10002)".to_owned(),
             Ids::Any => String::new(),
         };
         let mut read = |table: &str, username: &str| -> Result<()> {
@@ -581,11 +722,47 @@ impl Shard<'_> {
                 book: self.book,
                 source_shard: self.source_shard,
             };
+            let hits = if let Some(candidates) = scan.candidates {
+                let Some(ids) = candidates
+                    .get(self.source_shard)
+                    .and_then(|tables| tables.get(table))
+                else {
+                    return Ok(());
+                };
+                Some(serde_json::to_string(ids)?)
+            } else {
+                None
+            };
             let table = table.replace('"', "\"\"");
+            let after = if let Some(positions) = positions {
+                let pos = positions.get(username);
+                if baseline && pos.is_some() {
+                    return Ok(());
+                }
+                bindings.truncate(2);
+                if let Some(local) = pos.and_then(|p| p.last_local_id.get(self.source_shard)) {
+                    bindings.push(*local);
+                    "AND local_id > ?3"
+                } else {
+                    ""
+                }
+            } else {
+                ""
+            };
+            let filter = if hits.is_some() {
+                "AND local_id IN (SELECT value FROM json_each(?))"
+            } else {
+                ""
+            };
             let mut stmt = self.db.prepare(&format!("SELECT local_id, coalesce(server_id,0), coalesce(sort_seq,0), create_time, local_type,
                 real_sender_id, message_content, compress_content, WCDB_CT_message_content FROM \"{table}\"
-                WHERE create_time BETWEEN ?1 AND ?2 {id_filter} {order}"))?;
-            let mut rows = stmt.query(params_from_iter(&bindings))?;
+                WHERE create_time BETWEEN ?1 AND ?2 {id_filter} {after} {filter} {order}"))?;
+            let mut rows = stmt.query(params_from_iter(
+                bindings
+                    .iter()
+                    .map(|v| v as &dyn rusqlite::ToSql)
+                    .chain(hits.iter().map(|v| v as &dyn rusqlite::ToSql)),
+            ))?;
             while let Some(row) = rows.next()? {
                 if !visit(&chat, row)? {
                     break;
@@ -624,6 +801,48 @@ impl Shard<'_> {
         Ok(())
     }
 
+    pub(crate) fn each(
+        &self,
+        chats: &[String],
+        since: Option<i64>,
+        until: Option<i64>,
+        kinds: &[Kind],
+        mut visit: impl FnMut(Message) -> Result<()>,
+    ) -> Result<()> {
+        let q = Query {
+            chat: None,
+            server_ids: None,
+            keyword: None,
+            since,
+            until,
+            raw: true,
+            limit: usize::MAX,
+            offset: 0,
+            desc: false,
+        };
+        let filter = if chats.is_empty() {
+            Chats::All
+        } else {
+            Chats::Many(chats)
+        };
+        let fallbacks = chats
+            .iter()
+            .map(String::as_str)
+            .filter(|s| is_message_table(s))
+            .collect();
+        let mut scan = scan_for(&q, filter, &fallbacks);
+        scan.ordered = false;
+        if kinds == [Kind::System, Kind::Revoke] {
+            scan.ids = Ids::Revokes;
+        }
+        self.scan_rows(scan, |chat, row| {
+            if let Some(m) = chat.message(row, &q, kinds, &[], false)? {
+                visit(m)?;
+            }
+            Ok(true)
+        })
+    }
+
     pub(super) fn samples(
         &self,
         chat: Option<&str>,
@@ -639,21 +858,18 @@ impl Shard<'_> {
             until,
             ids: Ids::Any,
             ordered: false,
+            candidates: None,
         };
         self.scan_rows(scan, |chat, row| {
             let (base, sub) = packed_type(row)?;
             let sender = chat.sender(row)?;
             let group = chat.username.ends_with("@chatroom");
-            // 仅当 XML 决定子类型、或需要群消息前缀补全发送者时解压正文。
-            let raw = if (base == 49 && sub == 0) || (group && sender.is_none()) {
-                raw_body(row)?
-            } else {
-                String::new()
-            };
+            let (raw, decode_error) = raw_body(row)?;
             let (sender, body) = sender_body(&raw, sender, group);
             count(Sample {
                 username: chat.username,
                 sender,
+                decode_error,
                 is_self: sender.is_some_and(|s| is_self(chat.wxid, s)),
                 server_id: row.get(1)?,
                 create_time: row.get(3)?,
@@ -676,7 +892,7 @@ impl Shard<'_> {
                             return Ok(false);
                         }
                     }
-                    if let Some(msg) = chat.message(row, q, &[], &[])? {
+                    if let Some(msg) = chat.message(row, q, &[], &[], false)? {
                         window.insert(msg, capacity);
                     }
                     Ok(true)
@@ -687,7 +903,179 @@ impl Shard<'_> {
     }
 }
 
-pub(super) fn visit_shards(
+const RECENT: usize = 256;
+
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct Progress {
+    last_local_id: BTreeMap<String, i64>,
+    recent_time: Option<i64>,
+    recent_seen_server_ids: VecDeque<i64>,
+}
+
+impl Progress {
+    fn record(&mut self, shard: &str, local: i64, time: i64, server: i64) {
+        let last = self.last_local_id.entry(shard.to_owned()).or_insert(local);
+        *last = (*last).max(local);
+        self.recent_time = Some(self.recent_time.map_or(time, |t| t.max(time)));
+        if server != 0 && !self.recent_seen_server_ids.contains(&server) {
+            self.recent_seen_server_ids.push_back(server);
+            if self.recent_seen_server_ids.len() > RECENT {
+                self.recent_seen_server_ids.pop_front();
+            }
+        }
+    }
+
+    pub(super) fn advance(&mut self, m: &Message) {
+        self.record(&m.source_shard, m.local_id, m.create_time, m.server_id);
+    }
+}
+
+/// 只初始化没有进度的会话。空表和暂不存在的显式会话也需要记住。
+pub(super) fn baseline(
+    dbs: &Databases<'_>,
+    book: &ContactBook,
+    q: &Query<'_>,
+    chats: &[String],
+    positions: &mut BTreeMap<String, Progress>,
+) -> Result<()> {
+    let fallback = resolve_table_fallbacks(dbs, book, chats.iter().map(String::as_str))?;
+    let scan = scan_for(
+        q,
+        if chats.is_empty() {
+            Chats::All
+        } else {
+            Chats::Many(chats)
+        },
+        &fallback,
+    );
+    let mut initial = BTreeMap::<String, Progress>::new();
+    let skipped = visit_shards(dbs, book, |s| {
+        s.scan_after(scan, Some(positions), true, |chat, row| {
+            // 分片和 local_id 均按新到旧遍历，基线从队首补入旧记录。
+            let progress = initial.entry(chat.username.to_owned()).or_default();
+            progress.record(chat.source_shard, row.get(0)?, row.get(3)?, 0);
+            let server = row.get(1)?;
+            if server != 0
+                && progress.recent_seen_server_ids.len() < RECENT
+                && !progress.recent_seen_server_ids.contains(&server)
+            {
+                progress.recent_seen_server_ids.push_front(server);
+            }
+            Ok(true)
+        })
+    })?;
+    ensure!(skipped.is_empty(), "部分消息分片不可读，未建立基线");
+    positions.extend(initial);
+    for chat in chats {
+        positions.entry(chat.clone()).or_default();
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+pub(super) struct Changes {
+    pub rows: Vec<Message>,
+    // 仅在整批交付成功时推进副本所在分片，否则按已成功交付的消息逐个推进。
+    pub copies: BTreeMap<(String, String), i64>,
+}
+
+impl Changes {
+    pub fn finish(
+        copies: BTreeMap<(String, String), i64>,
+        positions: &mut BTreeMap<String, Progress>,
+    ) {
+        for ((chat, shard), local) in copies {
+            let last = positions
+                .entry(chat)
+                .or_default()
+                .last_local_id
+                .entry(shard)
+                .or_insert(local);
+            *last = (*last).max(local);
+        }
+    }
+}
+
+pub(super) fn changes(
+    dbs: &Databases<'_>,
+    book: &ContactBook,
+    q: &Query<'_>,
+    chats: &[String],
+    positions: &BTreeMap<String, Progress>,
+) -> Result<Changes> {
+    let mut batch = Changes::default();
+    if q.limit == 0 {
+        return Ok(batch);
+    }
+    let fallback = resolve_table_fallbacks(dbs, book, chats.iter().map(String::as_str))?;
+    let scan = scan_for(
+        q,
+        if chats.is_empty() {
+            Chats::All
+        } else {
+            Chats::Many(chats)
+        },
+        &fallback,
+    );
+    // 每张表只取 limit 条不同身份的前缀。按表头时间合并，不能因时间倒退越过未交付的 local_id。
+    let mut streams = Vec::new();
+    let skipped = visit_shards(dbs, book, |shard| {
+        let mut tables = BTreeMap::<String, (VecDeque<Message>, HashSet<i64>)>::new();
+        shard.scan_after(scan, Some(positions), false, |chat, row| {
+            let server: i64 = row.get(1)?;
+            let (rows, ids) = tables.entry(chat.username.to_owned()).or_default();
+            if server != 0
+                && positions
+                    .get(chat.username)
+                    .is_some_and(|p| p.recent_seen_server_ids.contains(&server))
+            {
+                // 不能越过仍在等待合并的表头。
+                if rows.is_empty() {
+                    batch.copies.insert(
+                        (chat.username.to_owned(), chat.source_shard.to_owned()),
+                        row.get(0)?,
+                    );
+                }
+                return Ok(true);
+            }
+            if server == 0 || ids.insert(server) {
+                if let Some(m) = chat.message(row, q, &[], &[], false)? {
+                    rows.push_back(m);
+                }
+            }
+            Ok(rows.len() < q.limit)
+        })?;
+        streams.extend(tables.into_values().map(|(rows, _)| rows));
+        Ok(())
+    })?;
+    ensure!(skipped.is_empty(), "部分消息分片不可读，未推进游标");
+    let mut heads = BinaryHeap::new();
+    for (i, stream) in streams.iter().enumerate() {
+        if let Some(m) = stream.front() {
+            heads.push(std::cmp::Reverse((m.order(), i)));
+        }
+    }
+    let mut seen = HashSet::new();
+    while let Some(std::cmp::Reverse((_, i))) = heads.pop() {
+        let m = streams[i].pop_front().unwrap();
+        if seen.insert(m.identity()) {
+            batch.rows.push(m);
+        } else {
+            batch
+                .copies
+                .insert((m.chat_username, m.source_shard), m.local_id);
+        }
+        if batch.rows.len() == q.limit {
+            break;
+        }
+        if let Some(m) = streams[i].front() {
+            heads.push(std::cmp::Reverse((m.order(), i)));
+        }
+    }
+    Ok(batch)
+}
+
+pub(crate) fn visit_shards(
     dbs: &Databases<'_>,
     book: &ContactBook,
     mut visit: impl FnMut(&Shard<'_>) -> Result<()>,
@@ -702,6 +1090,7 @@ pub(super) fn visit_shards(
         let n = db
             .rel_path
             .trim_start_matches("message/message_")
+            .trim_start_matches("message/msg_")
             .trim_end_matches(".db")
             .trim_start_matches('0');
         std::cmp::Reverse((n.len(), n))
@@ -762,6 +1151,66 @@ pub(super) fn visit_shards(
 pub struct Results {
     pub messages: Vec<Message>,
     pub skipped_shards: Vec<String>,
+}
+
+// 分片内 local_id 唯一。非零服务器编号只在同一会话内共享，避免为每条消息复制会话名。
+#[derive(Default)]
+pub(super) struct SeenServers(HashMap<String, HashSet<i64>>);
+
+impl SeenServers {
+    pub fn accept(&mut self, previous: &Self, chat: &str, id: i64) -> bool {
+        if id == 0 {
+            return true;
+        }
+        if previous.0.get(chat).is_some_and(|set| set.contains(&id)) {
+            return false;
+        }
+        if let Some(ids) = self.0.get_mut(chat) {
+            ids.insert(id)
+        } else {
+            self.0.insert(chat.to_owned(), HashSet::from([id]));
+            true
+        }
+    }
+    pub fn merge(&mut self, part: Self) {
+        for (chat, ids) in part.0 {
+            if let Some(existing) = self.0.get_mut(&chat) {
+                existing.extend(ids);
+            } else {
+                self.0.insert(chat, ids);
+            }
+        }
+    }
+}
+
+/// 每个分片完整读完才交给汇总层，避免残缺结果污染跨分片去重。
+pub(super) fn analyze<T: Default>(
+    dbs: &Databases<'_>,
+    book: &ContactBook,
+    chats: &[String],
+    range: (Option<i64>, Option<i64>),
+    kinds: &[Kind],
+    mut add: impl FnMut(&mut T, Message),
+) -> Result<(Vec<T>, Vec<String>)> {
+    let mut seen = SeenServers::default();
+    let mut chats = chats.to_vec();
+    chats.sort_unstable();
+    chats.dedup();
+    let mut parts = vec![];
+    let skipped = visit_shards(dbs, book, |s| {
+        let mut ids = SeenServers::default();
+        let mut part = T::default();
+        s.each(&chats, range.0, range.1, kinds, |m| {
+            if ids.accept(&seen, &m.chat_username, m.server_id) {
+                add(&mut part, m);
+            }
+            Ok(())
+        })?;
+        seen.merge(ids);
+        parts.push(part);
+        Ok(())
+    })?;
+    Ok((parts, skipped))
 }
 
 fn resolve_table_fallbacks<'a>(
@@ -847,6 +1296,7 @@ pub fn query(dbs: &Databases<'_>, book: &ContactBook, q: &Query<'_>) -> Result<R
 
 #[derive(Serialize)]
 pub struct Page {
+    pub search_engine: &'static str,
     pub messages: Vec<Message>,
     pub skipped_shards: Vec<String>,
     pub next_cursor: Option<String>,
@@ -883,6 +1333,7 @@ fn query_signature(
         kinds,
         query.server_ids,
         &query.keyword,
+        options.content_only,
         query.since,
         query.until,
     ))?);
@@ -939,7 +1390,13 @@ fn preceding_identities(
             if row_order(chat, row)? < *last {
                 return Ok(false);
             }
-            if let Some(message) = chat.message(row, query, options.kinds, options.senders)? {
+            if let Some(message) = chat.message(
+                row,
+                query,
+                options.kinds,
+                options.senders,
+                options.content_only,
+            )? {
                 local.insert(message.identity());
             }
             Ok(true)
@@ -967,9 +1424,26 @@ pub fn query_page(
     let signature = query_signature(dbs, query, options)?;
     let cursor = options
         .cursor
-        .map(|token| load_cursor(token, &signature))
+        .map(|token| load_cursor(token, &signature).map_err(crate::cli::invalid_argument))
         .transpose()?;
+    let candidates = if let Some(key) = query
+        .keyword
+        .as_deref()
+        .filter(|s| !options.no_index && !s.is_empty())
+    {
+        msg_index::candidates(dbs, book, key).unwrap_or_else(|_| {
+            eprintln!("警告：全文索引不可用，改为扫描分片");
+            None
+        })
+    } else {
+        None
+    };
     let mut page = Page {
+        search_engine: if candidates.is_some() {
+            "fts_index"
+        } else {
+            "shard_scan"
+        },
         messages: Vec::new(),
         skipped_shards: Vec::new(),
         next_cursor: None,
@@ -988,7 +1462,8 @@ pub fn query_page(
         book,
         options.chats.iter().map(String::as_str).chain(query.chat),
     )?;
-    let scan = scan_for(query, chats, &table_fallbacks);
+    let mut scan = scan_for(query, chats, &table_fallbacks);
+    scan.candidates = candidates.as_ref();
     let (blocked, previous) = if let Some(cursor) = &cursor {
         // 同一服务器消息在不同分片可拥有不同本地 ID。先排除已出现在边界
         // 之前的所有副本，避免较旧的副本在后续页重新出现。
@@ -1021,7 +1496,13 @@ pub fn query_page(
             if local.rows.len() == capacity && order < *local.rows.first_key_value().unwrap().0 {
                 return Ok(false);
             }
-            if let Some(message) = chat.message(row, query, options.kinds, options.senders)? {
+            if let Some(message) = chat.message(
+                row,
+                query,
+                options.kinds,
+                options.senders,
+                options.content_only,
+            )? {
                 if !blocked.contains(&message.identity()) {
                     local.insert(message, capacity);
                 }
@@ -1071,6 +1552,292 @@ pub struct ContextResults {
     pub skipped_shards: Vec<String>,
 }
 
+/// 一条撤回通知及其前后的消息上下文。
+/// 微信 4.x 的撤回通知（`<sysmsg type="revokemsg">`）不含被撤消息的 msgid，
+/// 只能靠发言人和时间从前后文推断，所以这里同时返回上下文而不宣称「恢复原文」。
+#[derive(Serialize)]
+pub struct RevokedContext {
+    pub server_id: i64,
+    pub local_id: i64,
+    pub source_shard: String,
+    pub sender_role: &'static str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub decode_error: bool,
+    pub create_time: i64,
+    pub sender_name: Option<String>,
+    pub msg_type: &'static str,
+    pub content: String,
+}
+
+#[derive(Serialize)]
+pub struct RevokedNotice {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub decode_error: bool,
+    pub raw_type: i64,
+    pub revoke_basis: Option<&'static str>,
+    pub server_id: i64,
+    pub source_shard: String,
+    pub chat_username: String,
+    pub chat_name: String,
+    pub local_id: i64,
+    pub create_time: i64,
+    pub notice: String,
+    pub sender_hint: Option<String>,
+    pub before: Vec<RevokedContext>,
+    pub after: Vec<RevokedContext>,
+}
+
+fn revoke_basis(base: u32, body: &str) -> Option<&'static str> {
+    if base == 10002 {
+        return Some("local_type");
+    }
+    if base != 10000 {
+        return None;
+    }
+    if body.contains("<revokemsg")
+        || body.contains("type=\"revokemsg\"")
+        || body.contains("type='revokemsg'")
+    {
+        return Some("revokemsg_xml");
+    }
+    (body.contains("撤回了一条消息")
+        || body.contains("已拦截")
+        || body.to_ascii_lowercase().contains("recalled a message"))
+    .then_some("system_text")
+}
+
+impl Message {
+    pub(crate) fn effective_subtype(&self) -> u32 {
+        effective_subtype(
+            self.base_type,
+            self.sub_type,
+            self.raw.as_deref().unwrap_or_default(),
+        )
+    }
+
+    pub(crate) fn is_revoke(&self) -> bool {
+        self.revoke_basis.is_some()
+    }
+}
+
+fn revoked_sender_hint(content: &str) -> Option<String> {
+    let rest = content.strip_prefix("已拦截")?;
+    let (name, _) = rest.split_once('于')?;
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+fn revoked_context(message: &Message) -> RevokedContext {
+    RevokedContext {
+        server_id: message.server_id,
+        local_id: message.local_id,
+        source_shard: message.source_shard.clone(),
+        sender_role: message.sender_role,
+        decode_error: message.decode_error,
+        create_time: message.create_time,
+        sender_name: message.sender_name.clone(),
+        msg_type: message.msg_type,
+        content: message.content.clone(),
+    }
+}
+
+const INDEX_FIELDS:&str="chat_username,source_shard,local_id,server_id,sort_seq,create_time,base_type,sub_type,sender_username,is_self,content,local_type,revoke_basis,decode_error";
+fn indexed_message(row: &Row<'_>, book: &ContactBook) -> rusqlite::Result<Message> {
+    let chat_username: String = row.get(0)?;
+    let sender_username: Option<String> = row.get(8)?;
+    let base_type = row.get(6)?;
+    let sub_type = row.get(7)?;
+    let basis = match row.get::<_, Option<String>>(12)?.as_deref() {
+        Some("revokemsg_xml") => Some("revokemsg_xml"),
+        Some("local_type") => Some("local_type"),
+        Some("system_text") => Some("system_text"),
+        _ => None,
+    };
+    let (msg_type, label) = if basis.is_some() {
+        ("revoke", "撤回消息")
+    } else {
+        classify(base_type, sub_type)
+    };
+    Ok(Message {
+        raw_type: row.get(11)?,
+        revoke_basis: basis,
+        decode_error: row.get(13)?,
+        sender_role: role(sender_username.as_deref(), row.get(9)?),
+        sender_name: sender_username.as_deref().map(|s| {
+            book.card(&chat_username, s)
+                .unwrap_or_else(|| book.name(s))
+                .to_owned()
+        }),
+        chat_name: book.name(&chat_username).to_owned(),
+        chat_username,
+        source_shard: row.get(1)?,
+        local_id: row.get(2)?,
+        server_id: row.get(3)?,
+        sort_seq: row.get(4)?,
+        create_time: row.get(5)?,
+        base_type,
+        sub_type,
+        msg_type,
+        label,
+
+        sender_username,
+        is_self: row.get(9)?,
+        content: row.get(10)?,
+        ..Default::default()
+    })
+}
+
+fn nearby(
+    db: &Connection,
+    book: &ContactBook,
+    m: &Message,
+    before: bool,
+    n: usize,
+) -> Result<Vec<RevokedContext>> {
+    if n == 0 {
+        return Ok(vec![]);
+    }
+    let (op, dir) = if before { ("<", "DESC") } else { (">", "ASC") };
+    let mut stmt = db.prepare(&format!(
+        "SELECT {INDEX_FIELDS} FROM messages WHERE chat_username=?
+        AND (create_time,sort_seq,local_id,server_id,source_shard) {op} (?,?,?,?,?)
+        ORDER BY create_time {dir},sort_seq {dir},local_id {dir},server_id {dir},source_shard {dir}"
+    ))?;
+    let mut rows = stmt.query(rusqlite::params![
+        m.chat_username,
+        m.create_time,
+        m.sort_seq,
+        m.local_id,
+        m.server_id,
+        m.source_shard
+    ])?;
+    let mut seen = HashSet::from([m.identity()]);
+    let mut result = Vec::new();
+    while let Some(row) = rows.next()? {
+        let other = indexed_message(row, book)?;
+        if seen.insert(other.identity()) {
+            result.push(revoked_context(&other));
+            if result.len() == n {
+                break;
+            }
+        }
+    }
+    if before {
+        result.reverse();
+    }
+    Ok(result)
+}
+
+/// 按来源分片定位通知，按会话合并跨分片上下文。
+#[allow(clippy::too_many_arguments)]
+pub fn revoked(
+    dbs: &Databases<'_>,
+    book: &ContactBook,
+    chats: &[String],
+    since: Option<i64>,
+    until: Option<i64>,
+    limit: usize,
+    before: usize,
+    after: usize,
+    no_index: bool,
+    use_index: bool,
+) -> Result<(Vec<RevokedNotice>, Vec<String>)> {
+    if limit == 0 {
+        return Ok((vec![], vec![]));
+    }
+    let mut window = Window::default();
+    let mut skipped_shards;
+    let missing_index = !no_index && !use_index && !msg_index::index_path(dbs)?.try_exists()?;
+    let index = if no_index || missing_index {
+        None
+    } else {
+        match msg_index::sync(dbs, book, false, false) {
+            Err(err) if use_index => return Err(err),
+            Ok(index) => Some(index),
+            Err(err) => {
+                eprintln!("警告：索引同步失败，改用直扫：{err:#}");
+                None
+            }
+        }
+    };
+    if let Some(index) = &index {
+        skipped_shards = index.skipped_shards.clone();
+        let mut stmt=index.db.prepare(&format!("SELECT {INDEX_FIELDS} FROM messages
+            WHERE is_revoke=1 AND create_time BETWEEN ? AND ?
+            ORDER BY create_time DESC,sort_seq DESC,local_id DESC,chat_username DESC,server_id DESC,source_shard DESC"))?;
+        let mut rows = stmt.query([since.unwrap_or(i64::MIN), until.unwrap_or(i64::MAX)])?;
+        while let Some(row) = rows.next()? {
+            let m = indexed_message(row, book)?;
+            if chats.is_empty() || chats.contains(&m.chat_username) {
+                window.insert(m, limit);
+                if window.rows.len() == limit {
+                    break;
+                }
+            }
+        }
+    } else {
+        skipped_shards = visit_shards(dbs, book, |shard| {
+            let mut local = Window::default();
+            shard.each(chats, since, until, &[Kind::System, Kind::Revoke], |m| {
+                if m.is_revoke() {
+                    local.insert(m, limit);
+                }
+                Ok(())
+            })?;
+            for m in local.rows.into_values() {
+                window.insert(m, limit);
+            }
+            Ok(())
+        })?;
+    }
+    let mut notices = vec![];
+    for m in window.rows.into_values().rev() {
+        let (before, after) = if let Some(index) = &index {
+            (
+                nearby(&index.db, book, &m, true, before)?,
+                nearby(&index.db, book, &m, false, after)?,
+            )
+        } else {
+            let ctx = context_in(
+                dbs,
+                Some(&m.source_shard),
+                book,
+                &m.chat_username,
+                MessageId::Local(m.local_id),
+                before,
+                after,
+                false,
+            )?;
+            skipped_shards.extend(ctx.skipped_shards);
+            (
+                ctx.before.iter().map(revoked_context).collect(),
+                ctx.after.iter().map(revoked_context).collect(),
+            )
+        };
+        notices.push(RevokedNotice {
+            decode_error: m.decode_error,
+            raw_type: m.raw_type,
+            revoke_basis: m.revoke_basis,
+            server_id: m.server_id,
+            source_shard: m.source_shard,
+            chat_username: m.chat_username,
+            chat_name: m.chat_name,
+            local_id: m.local_id,
+            create_time: m.create_time,
+            sender_hint: revoked_sender_hint(&m.content),
+            notice: m.content,
+            before,
+            after,
+        });
+    }
+    skipped_shards.sort();
+    skipped_shards.dedup();
+    if missing_index && skipped_shards.is_empty() {
+        eprintln!("提示：本地尚未建立消息索引，本次已直扫撤回记录。如需重复快速查询，可运行 wxkit index build");
+    }
+    Ok((notices, skipped_shards))
+}
+
 pub fn context(
     dbs: &Databases<'_>,
     book: &ContactBook,
@@ -1080,6 +1847,26 @@ pub fn context(
     after: usize,
     raw: bool,
 ) -> Result<ContextResults> {
+    context_in(dbs, None, book, chat, id, before, after, raw)
+}
+#[allow(clippy::too_many_arguments)]
+pub fn context_in(
+    dbs: &Databases<'_>,
+    source: Option<&str>,
+    book: &ContactBook,
+    chat: &str,
+    id: MessageId,
+    before: usize,
+    after: usize,
+    raw: bool,
+) -> Result<ContextResults> {
+    ensure!(
+        source.is_none_or(|s| dbs
+            .dbs
+            .iter()
+            .any(|d| d.rel_path == s && Scope::Chat.includes(s))),
+        "无效的 --source-shard"
+    );
     let ids = match id {
         MessageId::Server(id) | MessageId::Local(id) => [id],
     };
@@ -1109,8 +1896,11 @@ pub fn context(
     let mut ambiguous_local = false;
     let skipped_shards = visit_shards(dbs, book, |shard| {
         let mut local = Window::default();
+        if source.is_some_and(|s| s != shard.source_shard) {
+            return Ok(());
+        }
         shard.scan_rows(select_anchor, |chat, row| {
-            if let Some(message) = chat.message(row, &query, &[], &[])? {
+            if let Some(message) = chat.message(row, &query, &[], &[], false)? {
                 local.insert(message, 2);
             }
             Ok(true)
@@ -1127,7 +1917,7 @@ pub fn context(
     })?;
     ensure!(
         !ambiguous_local && found.rows.len() <= 1,
-        "该会话有多个相同的本地消息 ID，请改用服务器消息 ID"
+        "该会话有多个相同的本地消息 ID，请改用服务器消息 ID 或指定 --source-shard"
     );
     let mut result = ContextResults {
         anchor: None,
@@ -1157,7 +1947,7 @@ pub fn context(
             if row_order(chat, row)? <= boundary {
                 return Ok(false);
             }
-            if let Some(message) = chat.message(row, &query, &[], &[])? {
+            if let Some(message) = chat.message(row, &query, &[], &[], false)? {
                 let id = message.identity();
                 if id != anchor_id {
                     if before > 0 {
@@ -1194,7 +1984,7 @@ pub fn context(
                 if local.rows.len() == before && order < *local.rows.first_key_value().unwrap().0 {
                     return Ok(false);
                 }
-                if let Some(message) = chat.message(row, &query, &[], &[])? {
+                if let Some(message) = chat.message(row, &query, &[], &[], false)? {
                     if !newer.contains(&message.identity()) {
                         local.insert(message, before);
                     }
@@ -1214,44 +2004,104 @@ pub fn context(
     Ok(result)
 }
 
-pub fn export(root: &Path, out: &Path, format: &str, chat: &str, rows: &[Message]) -> Result<()> {
-    write_export(root, out, |file| {
-        let mut w = BufWriter::new(file);
-        if format == "md" {
-            writeln!(w, "# {chat}\n")?;
-        }
-        for m in rows {
-            if format == "jsonl" {
-                serde_json::to_writer(&mut w, m)?;
-                writeln!(w)?;
-            } else {
-                let when = OffsetDateTime::from_unix_timestamp(m.create_time)
-                    .ok()
-                    .and_then(|t| t.format(&Rfc3339).ok())
-                    .unwrap_or_else(|| m.create_time.to_string());
-                let sender = m.sender_name.as_deref().unwrap_or("未知发送者");
-                if format == "txt" {
-                    writeln!(w, "[{when}] {sender}\n{}\n", m.content)?;
-                } else {
-                    writeln!(w, "## {when} · {sender}\n\n{}\n", m.content)?;
-                }
-                if let Some(raw) = &m.raw {
-                    writeln!(w, "原文\n")?;
-                    for line in raw.lines() {
-                        writeln!(w, "    {line}")?;
-                    }
-                    writeln!(w)?;
-                }
-            }
-        }
-        w.flush()?;
-        Ok(())
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn defaults_to_local_offset() {
+        assert_eq!(
+            parse_offset(None).unwrap(),
+            UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC)
+        );
+        assert_eq!(timezone(Some("+08:00")).unwrap(), "+08:00");
+        assert_eq!(timezone(Some("UTC")).unwrap(), "UTC");
+    }
+    #[test]
+    fn revoke_notice_detection_and_sender_hint() {
+        let revoke = "<?xml version=\"1.0\"?><sysmsg type=\"revokemsg\"><revokemsg><content>已拦截 L 于 18:29 撤回的一条消息</content><revoketime>0</revoketime></revokemsg></sysmsg>";
+        let announcement = "<sysmsg type=\"sysmsg\"><content>群公告更新</content></sysmsg>";
+        assert!(revoke_basis(10000, revoke).is_some());
+        for s in [
+            "你撤回了一条消息",
+            "Alice Recalled a message",
+            "已拦截一条消息",
+        ] {
+            assert!(revoke_basis(10000, s).is_some());
+        }
+        for s in ["群公告已撤回", "撤回通知设置", "recalled settings"] {
+            assert!(!revoke_basis(10000, s).is_some());
+        }
+        assert!(!revoke_basis(10000, announcement).is_some());
+        assert!(revoke_basis(1, "撤回了一条消息").is_none());
+        assert_eq!(
+            revoked_sender_hint("已拦截 L 于 18:29 撤回的一条消息").as_deref(),
+            Some("L")
+        );
+        assert_eq!(revoked_sender_hint("群公告更新"), None);
+        assert_eq!(
+            revoked_sender_hint("已拦截 张三 于 9:05 撤回的一条消息").as_deref(),
+            Some("张三")
+        );
+    }
+
+    #[test]
+    fn revoked_lists_notice_with_surrounding_messages() -> Result<()> {
+        use crate::core::{accounts::Account, keystore::Store};
+        use std::fs;
+
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("source");
+        let account = Account {
+            wxid: "me".into(),
+            storage: root.join("me/db_storage"),
+        };
+        let messages = account.storage.join("message");
+        fs::create_dir_all(&messages)?;
+        let table = table_name("friend");
+        let revoke_xml = "<?xml version=\"1.0\"?><sysmsg type=\"revokemsg\"><revokemsg><content>已拦截 L 于 18:29 撤回的一条消息</content><revoketime>0</revoketime></revokemsg></sysmsg>";
+        let db = Connection::open(messages.join("message_0.db"))?;
+        db.execute_batch(&format!(
+            "CREATE TABLE Name2Id(user_name);
+             INSERT INTO Name2Id VALUES ('friend');
+             CREATE TABLE {table} (local_id, server_id, sort_seq, create_time, local_type,
+                 real_sender_id, message_content, compress_content, WCDB_CT_message_content);
+             INSERT INTO {table} VALUES
+                 (1, 101, 10, 10, 1, NULL, '原文在这里', NULL, NULL),
+                 (2,   0, 20, 20, 10000, NULL, '{revoke_xml}', NULL, NULL),
+                 (3, 103, 30, 30, 1, NULL, '后续消息', NULL, NULL);"
+        ))?;
+        drop(db);
+
+        let dbs = account.scan()?;
+        let cache = tmp.path().join("cache");
+        let store = Store::load(&tmp.path().join("data"), &account.wxid)?;
+        let reads = Databases {
+            root: &root,
+            cache: &cache,
+            wxid: &account.wxid,
+            dbs: &dbs,
+            store: &store,
+        };
+        let (notices, _) = revoked(
+            &reads,
+            &ContactBook::default(),
+            &[],
+            None,
+            None,
+            10,
+            2,
+            2,
+            false,
+            false,
+        )?;
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].sender_hint.as_deref(), Some("L"));
+        assert_eq!(notices[0].chat_username, "friend");
+        assert!(notices[0].before.iter().any(|m| m.content == "原文在这里"));
+        assert!(notices[0].after.iter().any(|m| m.content == "后续消息"));
+        Ok(())
+    }
 
     #[test]
     fn time_bounds_are_inclusive_and_handle_offsets() -> Result<()> {
@@ -1262,7 +2112,7 @@ mod tests {
             timestamp("1970-01-01T08:01:01+08:00", false, UtcOffset::UTC)?,
             61
         );
-        assert!(time_range(Some("2"), Some("1")).is_err());
+        assert!(time_range_in_offset(Some("2"), Some("1"), None).is_err());
         assert!(timestamp("2023-02-29", false, UtcOffset::UTC).is_err());
         Ok(())
     }
@@ -1518,6 +2368,7 @@ mod tests {
                     kinds: &[Kind::Text],
                     cursor: cursor.as_deref(),
                     senders: &[],
+                    ..Default::default()
                 },
             )?;
             assert_eq!(page.skipped_shards, ["message/message_2.db"]);

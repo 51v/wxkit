@@ -164,13 +164,13 @@ fn unread_and_incremental_messages() -> Result<()> {
     ])?;
     assert_eq!(new["since"], 102);
     assert_eq!(new["total_chats"], 2);
-    assert_eq!(new["total_messages"], 4);
+    assert_eq!(new["total_messages"], 5);
     assert_eq!(new["chats"][0]["username"], ROOM);
-    assert_eq!(new["chats"][0]["message_count"], 3);
+    assert_eq!(new["chats"][0]["message_count"], 4);
     let rows = new["chats"][0]["messages"].as_array().unwrap();
     assert_eq!(
         rows.iter().map(|m| &m["create_time"]).collect::<Vec<_>>(),
-        vec![102, 103, 104]
+        vec![102, 102, 103, 104]
     );
     assert_eq!(new["skipped_shards"], unread["skipped_shards"]);
     let limited = f.json(&[
@@ -185,9 +185,39 @@ fn unread_and_incremental_messages() -> Result<()> {
         "--raw",
     ])?;
     assert_eq!(limited["total_chats"], 2);
-    assert_eq!(limited["total_messages"], 1);
-    assert_eq!(limited["chats"][1]["messages"][0]["server_id"], 104);
+    assert_eq!(limited["total_messages"], 5);
+    assert_eq!(limited["chats"][0]["messages"][0]["server_id"], 104);
     assert!(limited["chats"][1]["messages"][0]["raw"].is_string());
+    assert_eq!(limited["returned_messages"], 2);
+    assert_eq!(limited["chats"][0]["total_messages"], 4);
+    assert_eq!(limited["chats"][0]["truncated"], true);
+    assert_eq!(limited["messages_truncated"], true);
+    let page = f.json(&[
+        "new-messages",
+        "--since",
+        "102",
+        "--until",
+        "103",
+        "--limit-chats",
+        "1",
+    ])?;
+    assert_eq!(page["total_chats_matched"], 2);
+    assert_eq!(page["total_messages_matched"], 4);
+    assert_eq!(page["has_more"], true);
+    assert_eq!(page["chats_truncated"], true);
+    let next = f.json(&[
+        "new-messages",
+        "--since",
+        "102",
+        "--until",
+        "103",
+        "--limit-chats",
+        "1",
+        "--offset",
+        "1",
+    ])?;
+    assert_eq!(next["has_more"], false);
+    assert_ne!(page["chats"][0]["username"], next["chats"][0]["username"]);
     let start = time::OffsetDateTime::now_utc().unix_timestamp() - 86_400;
     let default = f.json(&["new-messages"])?;
     assert!(
@@ -201,14 +231,14 @@ fn unread_and_incremental_messages() -> Result<()> {
 #[test]
 fn global_and_group_statistics() -> Result<()> {
     let f = chat_fixture()?;
-    let all = f.json(&["stats", "--top", "1"])?;
+    let all = f.json(&["stats", "--tz", "UTC", "--top", "1"])?;
     assert_eq!(all["total_messages"], 6);
     assert_eq!(all["sent_messages"], 2);
     assert_eq!(all["received_messages"], 4);
     assert_eq!(all["active_chats"], 2);
     assert_eq!(
         all["top_chats"],
-        json!([{"username":ROOM,"display_name":"测试群","is_group":true,"count":5,"sent_count":2,"received_count":3}])
+        json!([{"username":ROOM,"display_name":"测试群","is_group":true,"count":5,"sent_count":2,"received_count":3,"unknown_sender":0}])
     );
     assert_eq!(all["by_type"], json!({"text":4,"link":1,"quote":1}));
     let mut hours = [0; 24];
@@ -232,8 +262,8 @@ fn global_and_group_statistics() -> Result<()> {
     assert_eq!(
         room["top_senders"],
         json!([
-            {"sender_username":"wxid_friend","sender_name":"朋友","is_self":false,"count":3},
-            {"sender_username":"wxid_self","sender_name":"wxid_self","is_self":true,"count":1}
+            {"sender_username":"wxid_friend","sender_name":"朋友","is_self":false,"sender_role":"other","count":3},
+            {"sender_username":"wxid_self","sender_name":"wxid_self","is_self":true,"sender_role":"self","count":1}
         ])
     );
     let empty = f.json(&["stats", "--since", "105"])?;
@@ -274,7 +304,7 @@ fn feed_limits_apply_after_session_filtering() -> Result<()> {
         "--messages-per-chat",
         "999",
     ])?;
-    assert_eq!(new["total_chats"], 100);
+    assert_eq!(new["total_chats"], 1);
     assert_eq!(new["chats"][0]["message_count"], 100);
     assert_eq!(new["chats"][0]["messages"][0]["create_time"], 250);
     f.assert_readonly()
@@ -324,8 +354,11 @@ fn favorites_compatible_schemas_and_protected_exports() -> Result<()> {
             }
         );
         assert!(article.get("raw_xml").is_none());
+        let mut expected = page.clone();
+        expected[0]["since"] = json!(102);
+        expected[0]["until"] = json!(102);
         assert_eq!(
-            page,
+            expected,
             f.json(&[
                 "favorites",
                 "list",

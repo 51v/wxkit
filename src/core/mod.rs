@@ -2,6 +2,7 @@ pub mod accounts;
 pub mod cache;
 pub mod keyscan;
 pub mod keystore;
+pub mod msg_index;
 pub mod paths;
 pub mod sqlcipher;
 #[cfg(test)]

@@ -1,11 +1,11 @@
-use super::{resource, Databases};
-use crate::core::paths::outside_source;
+use super::{image_dat, resource, Databases};
+use crate::platform::media_output;
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 const RESOURCE_DB: &str = "message/message_resource.db";
@@ -64,6 +64,14 @@ pub struct ExportedFile {
     pub relative_path: PathBuf,
     pub bytes: u64,
     pub status: Status,
+    #[serde(flatten)]
+    pub(super) decrypted: Option<Decryption>,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct Decryption {
+    decrypted_format: &'static str,
+    pub(super) image_type: &'static str,
 }
 
 impl Report {
@@ -115,9 +123,12 @@ pub fn locate(dbs: &Databases<'_>, account_root: &Path, target: Target<'_>) -> R
             report
         }
     };
-    report
-        .files
-        .sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    report.files.sort_by_key(|item| match item.role {
+        "original" => 0,
+        "high_resolution" => 1,
+        "medium_thumbnail" => 2,
+        _ => 3,
+    });
     Ok(report)
 }
 
@@ -127,6 +138,7 @@ pub fn export_file(
     report: &Report,
     selected: &Path,
     out: &Path,
+    keys: Option<&image_dat::Keys>,
 ) -> Result<ExportedFile> {
     ensure!(
         matches!(report.status, Status::Located | Status::Candidate),
@@ -165,7 +177,7 @@ pub fn export_file(
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let parent = outside_source(&root, parent)?;
+    let parent = media_output(&root, parent)?;
     let destination = parent.join(name);
     ensure!(
         local_metadata(&destination)?.is_none(),
@@ -173,22 +185,36 @@ pub fn export_file(
     );
     fs::create_dir_all(&parent)?;
     ensure!(
-        outside_source(&root, &parent)? == parent,
+        media_output(&root, &parent)? == parent,
         "导出目录已变化，请重新选择目标"
     );
     let mut temporary = tempfile::NamedTempFile::new_in(&parent)?;
-    let bytes = io::copy(
-        &mut (&mut input).take(item.bytes.saturating_add(1)),
-        temporary.as_file_mut(),
-    )?;
+
+    let (bytes, decrypted) = if let Some(keys) = keys {
+        let data = image_dat::read_image(&input)?;
+        let read = data.len();
+        let image = image_dat::decode(data, keys)?;
+        temporary.write_all(&image.bytes)?;
+        (
+            read as u64,
+            Some(Decryption {
+                decrypted_format: image.format,
+                image_type: image.image_type,
+            }),
+        )
+    } else {
+        let mut reader = (&mut input).take(item.bytes.saturating_add(1));
+        (io::copy(&mut reader, temporary.as_file_mut())?, None)
+    };
     ensure!(
         bytes == item.bytes && same_file_snapshot(&item.metadata, &input.metadata()?)?,
         "复制期间附件已变化，请重新定位"
     );
     recheck_source(&source, &item.metadata)?;
     temporary.as_file().sync_all()?;
+    let bytes = temporary.as_file().metadata()?.len();
     ensure!(
-        outside_source(&root, &parent)? == parent,
+        media_output(&root, &parent)? == parent,
         "导出目录已变化，请重新选择目标"
     );
     temporary
@@ -200,6 +226,7 @@ pub fn export_file(
         relative_path: item.relative_path.clone(),
         bytes,
         status: report.status,
+        decrypted,
     })
 }
 
@@ -507,7 +534,9 @@ fn voice(dbs: &Databases<'_>, target: &Target<'_>) -> Report {
         if !is_media_shard {
             continue;
         }
-        match dbs.read(&db.rel_path, |conn| read_voice(conn, target)) {
+        match dbs.read(&db.rel_path, |conn| {
+            read_voice::<u64>(conn, target, "length(v.voice_data)")
+        }) {
             Ok(bytes) => {
                 readable += 1;
                 for bytes in bytes {
@@ -536,7 +565,23 @@ fn voice(dbs: &Databases<'_>, target: &Target<'_>) -> Report {
     report
 }
 
-fn read_voice(conn: &Connection, target: &Target<'_>) -> Result<Vec<u64>> {
+pub fn voice_bytes(
+    dbs: &Databases<'_>,
+    target: &Target<'_>,
+    payload: &DatabasePayload,
+) -> Result<Vec<u8>> {
+    ensure!(payload.bytes <= 64 * 1024 * 1024, "语音超过 64 MiB");
+    dbs.read(&payload.database, |conn| {
+        let mut rows = read_voice::<Vec<u8>>(conn, target, "v.voice_data")?;
+        ensure!(rows.len() == 1, "语音记录已变化");
+        Ok(rows.remove(0))
+    })
+}
+fn read_voice<T: rusqlite::types::FromSql>(
+    conn: &Connection,
+    target: &Target<'_>,
+    column: &str,
+) -> Result<Vec<T>> {
     let filter = if target.server_id > 0 {
         "v.svr_id=?2"
     } else {
@@ -555,13 +600,13 @@ fn read_voice(conn: &Connection, target: &Target<'_>) -> Result<Vec<u64>> {
         bind.push(target.create_time.into());
     }
     let mut statement = conn.prepare(&format!(
-        "SELECT length(v.voice_data) FROM VoiceInfo v
+        "SELECT {column} FROM VoiceInfo v
          JOIN Name2Id n ON n.rowid=v.chat_name_id
          WHERE n.user_name=?1 AND {filter}
             AND typeof(v.voice_data)='blob' AND length(v.voice_data)>0 LIMIT 2"
     ))?;
     let sizes = statement
-        .query_map(rusqlite::params_from_iter(bind), |row| row.get::<_, u64>(0))?
+        .query_map(rusqlite::params_from_iter(bind), |row| row.get::<_, T>(0))?
         .collect::<rusqlite::Result<_>>()?;
     Ok(sizes)
 }
@@ -801,7 +846,14 @@ mod tests {
         fixture.put(relative)?;
         let report = fixture.locate("file", 999)?;
         let export = |selected: &Path, out: &Path| {
-            export_file(&fixture.root, &fixture.account_root, &report, selected, out)
+            export_file(
+                &fixture.root,
+                &fixture.account_root,
+                &report,
+                selected,
+                out,
+                None,
+            )
         };
         let out = fixture.temp.path().join("export/history/report.pdf");
         assert!(export(Path::new("msg/file/2026-11/report.pdf"), &out).is_err());
@@ -845,6 +897,7 @@ mod tests {
                 &report,
                 Path::new(&relative),
                 &out,
+                None,
             )
         };
         let published = std::thread::scope(|scope| {
@@ -874,6 +927,7 @@ mod tests {
                 &report,
                 Path::new(&relative),
                 out,
+                None,
             )
         };
         let temp = fixture.temp.path();

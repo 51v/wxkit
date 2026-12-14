@@ -84,7 +84,7 @@
 <header class="article" data-od-id="headline">
   <div class="eyebrow">实用教程</div>
   <h1>让 Claude / Codex 直接查你的微信数据</h1>
-  <p class="deck">wxkit 内置 MCP 服务器：对 Agent 说一句「我微信最近有什么新消息」，它自己调工具、读数据、给结论。全程本机、只读、可回滚。</p>
+  <p class="deck">wxkit 内置 MCP 服务器：对 Agent 说一句「我微信最近有什么新消息」，它自己调工具、读数据、给结论。默认在本机只读查询。MCP 客户端可能把结果发送给模型服务。</p>
   <div class="byline">刘胜 · 傍晚写 Rust CLI 工具 · 2026年12月</div>
 </header>
 <div class="hero" data-od-id="hero">
@@ -124,34 +124,36 @@ codex
 wxkit 也已登记在官方 MCP Registry（<code>io.github.liusheng22/wxkit</code>），
 部分客户端可以直接搜到。</p>
 
-<h2>Agent 拿到的是 15 个只读工具</h2>
+<h2>Agent 可以使用 38 个工具</h2>
 
 <table>
 <tr><th>能力</th><th>工具</th></tr>
-<tr><td>账号 / 会话 / 未读</td><td>accounts · sessions_list · unread · new_messages</td></tr>
-<tr><td>消息</td><td>messages_list · messages_search · messages_context · messages_export</td></tr>
-<tr><td>联系人</td><td>contacts_list · contacts_search · contacts_detail</td></tr>
-<tr><td>统计 / 磁盘</td><td>stats · storage_summary · storage_chats</td></tr>
+<tr><td>账号 / 会话 / 未读</td><td>accounts · status · sessions_list · unread · new_messages</td></tr>
+<tr><td>消息</td><td>messages_list · messages_search · messages_context · messages_revoked · messages_export · messages_attachments</td></tr>
+<tr><td>朋友圈</td><td>sns_list · sns_search · sns_notifications</td></tr>
+<tr><td>联系人</td><td>contacts_list · contacts_search · contacts_detail · contacts_members · contacts_announcements · contacts_labels</td></tr>
+<tr><td>收藏、公众号与语音</td><td>favorites_list · favorites_search · mp_list · mp_search · voice_status</td></tr>
+<tr><td>统计与报告</td><td>stats · stats_report</td></tr>
+<tr><td>转账红包、文件、小程序</td><td>extras_money · extras_files · extras_mini</td></tr>
+<tr><td>末条消息与互动量对比</td><td>relations_awaiting · relations_bonds</td></tr>
+<tr><td>索引与磁盘</td><td>index_status · storage_summary · storage_chats · storage_files · storage_diff</td></tr>
 <tr><td>清理</td><td>clean_plan（只读预览）</td></tr>
 </table>
 
 <p>每个工具都有明确的 JSON 输入输出契约，Agent 读起来比自己解析终端
 彩色文本可靠得多。</p>
 
-<h2>安全边界是设计出来的，不是承诺出来的</h2>
+<h2>哪些数据会写到本机</h2>
+<p><code>stats_report</code> 返回 JSON。要查看离线图表，可将 <code>wxkit report --year 2026 --tz +08:00 --json</code> 的输出交给 <a href="https://github.com/liusheng22/skills/tree/main/skills/wxkit/assets/templates">wxkit Skill 模板</a>生成 HTML 报告。用 <code>extras</code> 汇总红包时，缺少金额的消息会单列。<code>relations</code> 根据本机消息推测跟进情况，建议打开上下文复核。</p>
+<p>命令行还提供 <code>media decrypt</code> 图片解密、<code>sns</code> 朋友圈查询、<code>watch</code> 消息监听、<code>voice</code> 语音导出与转写、<code>serve</code> 本地 HTTP 接口。<code>messages export --format html</code> 可配合 <code>--with-media</code> 保存图片。HTML 仅支持全量导出，MD、JSONL 和 TXT 可用 <code>--incremental</code> 增量导出。</p>
+<div class="pull"><p>MCP 的清理功能只提供预览。消息导出会写到微信目录外，不覆盖已有目标。撤回查询在已有本地索引时自动增量同步并复用，无索引时默认直扫。索引管理使用命令行 <code>index build</code> 和 <code>index clear</code>。</p></div>
 
-<div class="pull"><p>MCP 只暴露只读工具和清理「预览」。任何删除、移动操作
-在 MCP 层面不存在——代码里就没有那个入口，不靠提示词约束。</p></div>
-
-<p>查询路径严格只读，不写微信数据目录；密钥保存在本机（0600）；
-清理走隔离区，可整体回滚。威胁模型见
+<p>查询不写微信数据目录。通过 CLI 显式归档在线文章、拉取图片或视频时会联网。使用 MCP 前请核对客户端的模型服务和数据留存设置。威胁模型见
 <a href="https://github.com/liusheng22/wxkit/blob/main/SECURITY.md">SECURITY.md</a>。</p>
 
 <h2>两个实用细节</h2>
 
-<p><strong>第一次查询会不会很慢？</strong>不会。MCP 服务器启动后会在后台
-自动预热消息库的明文快照（客户端拉起服务器到你提问之间正好是空档），
-首次查询就在秒级。快照按库打戳，只重建变化过的库。</p>
+<p><strong>第一次查询需要多久？</strong>服务器会在后台预热明文快照。撤回查询直扫耗时随数据量变化。经常查询时可先运行 <code>wxkit index build</code>，以后只同步变化的分片。</p>
 
 <p><strong>工具调用太慢会不会卡死？</strong>单次调用默认 900 秒超时，
 可用 <code>WXKIT_MCP_TIMEOUT_SECS</code> 调整；预热可用

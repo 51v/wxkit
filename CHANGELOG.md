@@ -5,7 +5,40 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)（0.x 阶段：新增能力升 minor，修复升 patch）。
 
-## [Unreleased]
+## [0.9.0] - 2026-12-14
+
+### Added
+
+- `messages revoked` 和 `messages_revoked` 汇总撤回通知及同分片前后文，覆盖 10002 和含撤回信号的 10000 消息。通知无法恢复被撤原文。
+- `index status/build/clear` 管理本地增量索引。撤回查询仅同步已有索引。缺少索引时直扫并提示 `wxkit index build`，可用 `--use-index` 显式建库或 `--no-index` 强制直扫。
+- `report` 支持年度或自定义区间统计、单会话排行、文本表情排行、高峰时段和发出比例。默认输出终端摘要，`--json` 输出纯 JSON。`extras money/files/mini` 汇总转账红包、文件和小程序。`relations awaiting/bonds` 离线分析末条消息和两期互动量。
+- `serve` 提供 HTTP 查询与 SSE。新增报告、三类汇总、两类关系分析和索引状态共 7 条 GET 路由及对应 MCP 工具，MCP 现共 38 个工具。
+- 推荐将 MCP 的免 shell 只读查询与 [wxkit Agent Skill](https://github.com/liusheng22/skills/tree/main/skills/wxkit) 搭配使用。`initialize` 提供安装提示，Skill 提供工作流规范、CLI 编排和离线 HTML 年度报告模板。
+- `messages export --format html` 支持 `--with-media`，增量导出可用 `--incremental`。`watch` 监听新消息，`voice` 导出或本地转写语音。
+- `sns` 支持读取、搜索、导出本地朋友圈动态和查询互动通知，MCP 提供 `sns_list`、`sns_search`、`sns_notifications`。
+- `media decrypt` 支持单文件、目录和 XOR、V1、V2 图片。`messages attachments --decrypt` 可解密选定附件。
+- 新增[微信版本兼容性与操作风险对比](docs/compatibility-and-risk.md)。
+- `media key set/status/clear` 按账号离线校验和保存 V2 图片密钥。独立解密、附件解密和聊天导出共享密钥优先级。
+- V2 图片自动从本机 `kvcomm` 离线派生并校验。`media key derive` 可保存通过验证的密钥。支持带尾随数据的 JPEG。
+- `sns media` 下载指定动态的媒体。`sns export --format html --media` 和 Markdown 导出可引用本地媒体。空列表给出缓存诊断。
+- 报告区分双向、本人、他人和私聊本人回复。红包新增未知金额占比，无名小程序计入未知分组。关系分析输出末条消息、免打扰状态和两期收发分布，CLI、MCP、HTTP 同步。
+
+### Fixed
+
+- 修复加密消息分片因文件末尾的全零预留页而无法读取的问题。仅忽略 SQLite 有效页数之外的全零尾部，保留数据页和 WAL 帧的完整性校验。
+- `messages export --no-overwrite` 拒绝写入已有目标，MCP 导出强制启用。增量检查点校验 `--since` 和 `--until`。
+- 朋友圈支持 LivePhoto 实况视频，扩展微信媒体 CDN 白名单，外链跳过与下载失败分开统计。
+- Windows 消息索引拒绝硬链接和重解析点。磁盘盘点与清理的硬链接限制仍保留。
+- `clean plan` 移除执行、确认、哈希和隔离目录选项。`clean apply --yes` 需要 `--execute`。
+- HTTP 参数错误返回 400，SSE 开流后轮询失败发送 `event: error`。清理预览同步会话分组和近期文件、缩略图筛选参数。
+- 发布前核对标签和包版本，三端构建测试通过后统一发布。安装脚本解压前验证 SHA-256，Windows 升级复制失败时尝试恢复旧版。
+- 只读缓存可复用戳和密钥均通过校验的快照。SILK v3 缺少专用解码器时提示安装或指定命令。报告过滤常见中文虚词。
+- 撤回直扫完整成功后才提示建索引。收紧 10000 的撤回判定，旧索引下次同步时更新。
+- 消息索引跟踪主库及 WAL 变化，报告遗漏、过期及不可读分片。增量导出校验目标指纹，HTML 仅支持全量导出。HTTP 限制并发、分页和跨域访问。
+- 修复对齐 AES 块的误截断，检查图片结构、256 MiB 上限与批次路径冲突。解密回执移除明文 XOR 值。朋友圈过滤无效坐标和空位置占位。
+- 语音按会话及非零服务器 ID 去重，隔离不可读分片。外部命令默认 120 秒超时，执行期间释放缓存锁。转写缓存区分解码命令和模型指纹。
+- MCP 工具统一校验输入并复用 CLI 解析，支持短横线开头的位置参数，JSON-RPC 错误置于顶层。
+- 新增终端统计摘要和条数上限提示。聊天 HTML 缓存检索文本并防抖，报告分词保留内联链接前后的正文。
 
 ## [0.8.0] - 2026-12-10
 

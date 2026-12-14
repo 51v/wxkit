@@ -122,6 +122,7 @@ pub struct ChatSummary {
 #[derive(Default, Serialize)]
 pub struct SelectionSummary {
     pub chats: Vec<ChatSummary>,
+    pub orphan_hd_count: u64,
     pub by_kind: BTreeMap<&'static str, FileTotals>,
     pub unassigned: BTreeMap<&'static str, FileTotals>,
     pub shared: BTreeMap<&'static str, FileTotals>,
@@ -139,6 +140,10 @@ pub fn in_cleanable_scope(rel: &str) -> bool {
 /// 同目录、同资源名的原件或高清版本才算可确认的替代文件。
 pub fn thumbnail_replacement_paths(rel: &str, kind: &str) -> Vec<(String, &'static str)> {
     match kind {
+        "img_hd" => rel
+            .strip_suffix("_h.dat")
+            .map(|stem| vec![(format!("{stem}.dat"), "local-original")])
+            .unwrap_or_default(),
         "img_thumb" | "thumb_m" => rel
             .strip_suffix(if kind == "img_thumb" {
                 "_t.dat"
@@ -450,7 +455,7 @@ fn select_records(
         if !groups.contains(&group)
             || !in_cleanable_scope(&rec.rel)
             || selector.since.is_some_and(|since| rec.mtime < since)
-            || selector.until.is_some_and(|until| rec.mtime > until)
+            || selector.until.is_some_and(|until| rec.mtime >= until)
             || rec.size < selector.min_size
             || selector.max_size.is_some_and(|max| rec.size > max)
             || (!selector.exts.is_empty()
@@ -472,6 +477,25 @@ fn select_records(
             continue;
         }
 
+        let mut hd_original = None;
+        if group == Group::ImgHd {
+            hd_original = thumbnail_replacement_paths(&rec.rel, class.kind)
+                .into_iter()
+                .map(|(path, _)| path)
+                .find(|path| replacement_exists(path));
+            if hd_original.is_none() {
+                summary.orphan_hd_count += 1;
+                note_skip(
+                    &mut summary,
+                    &mut skipped,
+                    selector.details,
+                    rec,
+                    class.kind,
+                    "orphan-hd",
+                );
+                continue;
+            }
+        }
         let owners = storage::owners(class, &rec.rel, &map, resource);
         let dir_owner = class.chat_md5.as_ref().and_then(|md5| map.get(md5));
         let shared = owners.len() > 1 || rec.nlink > 1;
@@ -573,6 +597,10 @@ fn select_records(
                 continue;
             }
         } else if matches!(class.kind, "img_orig" | "img_hd" | "video") {
+            if group == Group::ImgHd && !groups.contains(&Group::ImgOrig) {
+                replacement_rel = hd_original;
+                original_status = Some("local-original");
+            }
             moving.insert(rec.rel.as_str());
         }
 

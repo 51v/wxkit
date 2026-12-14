@@ -15,16 +15,40 @@ pub(super) struct ArticleFields {
     pub(super) published_at: Option<i64>,
 }
 
-struct Element<'a> {
-    name: &'a str,
+pub(super) struct Element<'a> {
+    pub(super) name: &'a str,
+    attributes: &'a str,
     content_start: usize,
     content_end: usize,
     parent: Option<usize>,
-    children: Vec<usize>,
+    pub(super) children: Vec<usize>,
+}
+
+impl Element<'_> {
+    pub(super) fn text(&self, xml: &str) -> Option<String> {
+        text_value(&xml[self.content_start..self.content_end])
+    }
+
+    pub(super) fn attribute(&self, key: &str) -> Option<String> {
+        let mut tail = self.attributes;
+        while let Some((name, rest)) = tail.split_once('=') {
+            let rest = rest.trim_start();
+            let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+            let (value, next) = rest[1..].split_once(quote)?;
+            if name.trim() == key {
+                return text_value(value);
+            }
+            tail = next;
+        }
+        None
+    }
 }
 
 // Retain element boundaries so a nested card's fields cannot leak to its parent.
-fn elements(xml: &str) -> Option<Vec<Element<'_>>> {
+pub(super) fn elements(xml: &str) -> Option<Vec<Element<'_>>> {
+    if xml.len() > MAX_XML_BYTES {
+        return None;
+    }
     let mut nodes: Vec<Element<'_>> = Vec::new();
     let mut open: Vec<usize> = Vec::new();
     let mut offset = 0;
@@ -70,6 +94,7 @@ fn elements(xml: &str) -> Option<Vec<Element<'_>>> {
         let parent = open.last().copied();
         nodes.push(Element {
             name,
+            attributes: &tag[name.len()..],
             content_start: offset,
             content_end: offset,
             parent,
@@ -212,7 +237,7 @@ fn fields(xml: &str, nodes: &[Element<'_>], node: &Element<'_>) -> Option<Articl
                 .iter()
                 .map(|&index| &nodes[index])
                 .filter(|child| child.name == *name && child.children.is_empty())
-                .find_map(|child| text_value(&xml[child.content_start..child.content_end]))
+                .find_map(|child| child.text(xml))
         })
     };
     let title = field(&["title"])?;

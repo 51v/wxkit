@@ -145,10 +145,44 @@ fn wal_chain_commit_boundaries_and_resize() -> Result<()> {
 }
 
 #[test]
+fn sqlcipher_only_ignores_zero_padding_after_a_valid_page_count() -> Result<()> {
+    let mut plain = [plain_image(1), plain_image(2)].concat();
+    plain[28..32].copy_from_slice(&2u32.to_be_bytes());
+    let padded = |data: &[u8]| {
+        let mut image = encrypt(data, [7; 16], KeyMode::Raw);
+        image.resize(4 * SIZE, 0);
+        image
+    };
+    let decrypt =
+        |image: &[u8]| sqlcipher::decrypt_db_bytes(image, &[], Some((&KEY, KeyMode::Raw)));
+    let image = padded(&plain);
+    assert_eq!(decrypt(&image)?, plain);
+
+    // 逻辑范围内的零页仍须校验，尾部也必须整段为零。
+    let mut missing = image.clone();
+    missing[SIZE..2 * SIZE].fill(0);
+    assert!(decrypt(&missing).is_err());
+    let mut mixed = image;
+    *mixed.last_mut().unwrap() = 1;
+    assert!(decrypt(&mixed).is_err());
+
+    // 页大小不符、页数为零或变更计数器过期时不能采信首页页数。
+    for offset in [16, 31, 92] {
+        let mut invalid = plain.clone();
+        invalid[offset] = 0;
+        assert!(decrypt(&padded(&invalid)).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn sqlcipher_wal_page_number_is_authenticated() -> Result<()> {
-    let base = plain_image(1);
-    let encrypted = encrypt(&base, [7; 16], KeyMode::Raw);
-    let updated = [plain_image(8), plain_image(9)].concat();
+    let mut base = plain_image(1);
+    base[28..32].copy_from_slice(&1u32.to_be_bytes());
+    let mut encrypted = encrypt(&base, [7; 16], KeyMode::Raw);
+    encrypted.resize(3 * SIZE, 0);
+    let mut updated = [plain_image(8), plain_image(9)].concat();
+    updated[28..32].copy_from_slice(&2u32.to_be_bytes());
     let frames = encrypt(&updated, [7; 16], KeyMode::Raw);
     let log = wal_file(
         false,
@@ -163,6 +197,8 @@ fn sqlcipher_wal_page_number_is_authenticated() -> Result<()> {
     );
     let swapped = wal_file(false, &[(2, 2, frames[..SIZE].to_vec())]);
     assert!(sqlcipher::decrypt_db_bytes(&encrypted, &swapped, Some((&KEY, KeyMode::Raw))).is_err());
+    let zero = wal_file(false, &[(2, 2, vec![0; SIZE])]);
+    assert!(sqlcipher::decrypt_db_bytes(&encrypted, &zero, Some((&KEY, KeyMode::Raw))).is_err());
     Ok(())
 }
 
@@ -368,6 +404,23 @@ fn cache_reuses_snapshot_and_replays_real_sqlite_wal() -> Result<()> {
     assert_eq!(read()?, 7);
     assert_eq!(fs::read(&source)?, main_before);
     assert_eq!(fs::read(suffixed(&source, "-wal"))?, wal_before);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = path.parent().unwrap();
+        let lock = suffixed(&path, ".lock");
+        fs::remove_file(&lock)?;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o500))?;
+        assert_eq!(read()?, 7);
+        assert!(dir.metadata()?.permissions().readonly());
+        assert!(!lock.exists());
+        writer.execute_batch("INSERT INTO t VALUES(0);")?;
+        assert!(read()
+            .unwrap_err()
+            .to_string()
+            .contains("缓存目录不可写且无最新快照"));
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
     writer.execute_batch("INSERT INTO t VALUES(8);")?;
     assert_eq!(read()?, 15);
     drop(writer);
@@ -431,6 +484,25 @@ fn encrypted_snapshot_opens_in_sqlite() -> Result<()> {
         12000
     );
     assert_eq!(fs::read(&dbs[0].abs_path)?, encrypted);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let cache = tmp.path().join("cache");
+        drop(snap);
+        fs::set_permissions(&cache, fs::Permissions::from_mode(0o500))?;
+        let read = |key| cache::snapshot(&root, &cache, "account", &dbs[0], key);
+        let key = &store.keys["contact/contact.db"];
+        read(Some(key))?;
+        assert!(read(None).err().unwrap().to_string().contains("密钥"));
+        let mut bad = serde_json::to_value(key)?;
+        bad["key_hex"] = serde_json::json!("00".repeat(32));
+        assert!(read(Some(&serde_json::from_value(bad)?))
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("密钥已失效"));
+        fs::set_permissions(&cache, fs::Permissions::from_mode(0o700))?;
+    }
     Ok(())
 }
 

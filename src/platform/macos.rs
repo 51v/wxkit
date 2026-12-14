@@ -18,6 +18,10 @@ pub fn default_bin() -> PathBuf {
     PathBuf::from("/Applications/WeChat.app")
 }
 
+pub fn kvcomm_dirs(data_root: &Path) -> Vec<PathBuf> {
+    super::nearby_kvcomm(data_root)
+}
+
 pub fn default_data_root(home: &Path) -> Result<PathBuf> {
     Ok(home.join("Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files"))
 }

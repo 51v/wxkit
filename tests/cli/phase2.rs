@@ -5,6 +5,12 @@ mod articles;
 mod message_workflow;
 #[path = "tier1.rs"]
 mod tier1;
+#[path = "wave1.rs"]
+mod wave1;
+#[path = "wave2.rs"]
+mod wave2;
+#[path = "wave3.rs"]
+mod wave3;
 use aes::Aes256;
 use anyhow::Result;
 use cbc::cipher::{block_padding::NoPadding, BlockEncryptMut, KeyIvInit};
@@ -191,8 +197,12 @@ fn contacts_and_sessions_from_encrypted_snapshots() -> Result<()> {
         "陌生人"
     );
     let members = f.json(&["contacts", "members", "--chat", "测试群"])?;
-    assert_eq!(members[0]["display_name"], "朋友");
-    assert_eq!(members[1]["display_name"], "wxid_self");
+    let page = f.json(&["contacts", "members", "--chat", "测试群", "--limit", "1"])?;
+    assert_eq!(page["total_members"], 2);
+    assert_eq!(page["returned"], 1);
+    assert_eq!(page["has_more"], true);
+    assert_eq!(members["members"][0]["display_name"], "朋友");
+    assert_eq!(members["members"][1]["display_name"], "wxid_self");
     let sessions = f.json(&["sessions", "list"])?;
     assert_eq!(sessions.as_array().unwrap().len(), 2);
     assert_eq!(sessions[0]["display_name"], "朋友");
@@ -309,20 +319,22 @@ fn merged_messages_search_paging_and_exports() -> Result<()> {
         serde_json::json!(["message/message_11.db"])
     );
     let rows = result["messages"].as_array().unwrap();
-    assert_eq!(rows.len(), 4);
+    // 两个分片的零 server_id 记录分别保留。
+    assert_eq!(rows.len(), 5);
+    assert_ne!(rows[1]["source_shard"], rows[2]["source_shard"]);
     assert_eq!(rows[0]["content"], "Needle 一");
     assert_eq!(rows[0]["is_self"], true);
     assert_eq!(rows[0]["local_id"], 8);
     assert_eq!(rows[1]["sender_username"], "wxid_friend");
     assert_eq!(rows[1]["content"], "Needle 二");
-    assert_eq!(rows[2]["msg_type"], "link");
-    assert_eq!(rows[2]["sub_type"], 5);
-    assert!(rows[2]["content"]
+    assert_eq!(rows[3]["msg_type"], "link");
+    assert_eq!(rows[3]["sub_type"], 5);
+    assert!(rows[3]["content"]
         .as_str()
         .unwrap()
         .contains("描述\nhttps://example.invalid/?a=1&b=2"));
-    assert_eq!(rows[3]["msg_type"], "quote");
-    assert!(rows[3]["content"]
+    assert_eq!(rows[4]["msg_type"], "quote");
+    assert!(rows[4]["content"]
         .as_str()
         .unwrap()
         .contains("小李：引用原文"));
@@ -348,7 +360,7 @@ fn merged_messages_search_paging_and_exports() -> Result<()> {
     assert_eq!(reversed["messages"][1]["raw"], "wxid_friend:\nNeedle 二");
     let search = f.json(&["messages", "search", "nEeDlE", "--until", "1970-01-01"])?;
     let hits = search["messages"].as_array().unwrap();
-    assert_eq!(hits.len(), 4);
+    assert_eq!(hits.len(), 5);
     assert!(hits
         .iter()
         .any(|r| r["chat_username"] == "wxid_friend" && r["chat_name"] == "朋友"));
@@ -400,6 +412,24 @@ fn merged_messages_search_paging_and_exports() -> Result<()> {
         assert!(!cmd(&forbidden)?.status.success());
         assert!(!forbidden.parent().unwrap().exists());
     }
+    f.assert_readonly()
+}
+
+#[test]
+fn messages_read_shard_with_zero_padding() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let rel = "message/message_0.db";
+    f.db(rel, true, |db| messages(db, 0))?;
+    let path = f.root.join(ACCOUNT).join("db_storage").join(rel);
+    let bytes = f.originals.get_mut(&path).unwrap();
+    bytes.resize(bytes.len() + 2 * 4096, 0);
+    fs::write(path, bytes)?;
+    f.import()?;
+
+    let page = f.json(&["messages", "list", "--chat", ROOM])?;
+    assert_eq!(page["skipped_shards"], serde_json::json!([]));
+    assert_eq!(page["messages"].as_array().unwrap().len(), 3);
+    assert_eq!(page["messages"][0]["content"], "Needle 一");
     f.assert_readonly()
 }
 
@@ -575,14 +605,8 @@ fn emoji_url_order_fallback_and_download_options() -> Result<()> {
             fs::read_to_string(&output)?,
             format!("{}\n", expected.join("\n"))
         );
-        assert_eq!(
-            rows.as_array()
-                .unwrap()
-                .iter()
-                .map(|r| r["url"].as_str().unwrap())
-                .collect::<Vec<_>>(),
-            expected
-        );
+        assert_eq!(rows["total_urls"], expected.len());
+        assert_eq!(rows["sample_urls"], serde_json::json!(expected));
         let forbidden = f.root.join("new/dir");
         assert!(!f
             .run(&["emoji", "urls", "--out", forbidden.to_str().unwrap()])?

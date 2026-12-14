@@ -841,41 +841,17 @@ pub fn date_string(secs: i64) -> String {
 }
 
 /// 清理建议与预计释放（只读，基于 scan 聚合）。
-pub fn plan_value(scan: &Scan) -> Value {
+pub fn plan_value(
+    scan: &Scan,
+    suggested: &super::clean::Selection,
+    window: &super::clean::Selection,
+) -> Value {
     let kind_bytes = |kind: &str| {
         scan.by_kind
             .get(kind)
             .map(|counts| counts.logical)
             .unwrap_or(0)
     };
-    let kind_files = |kind: &str| {
-        scan.by_kind
-            .get(kind)
-            .map(|counts| counts.files)
-            .unwrap_or(0)
-    };
-    let sum_groups = |groups: &[Group]| -> (u64, u64, u64) {
-        let mut files = 0u64;
-        let mut logical = 0u64;
-        let mut reclaimable = 0u64;
-        for group in groups {
-            for kind in group.kinds() {
-                logical += kind_bytes(kind);
-                files += kind_files(kind);
-                let shared = scan.shared_by_kind.get(kind).copied().unwrap_or(0);
-                reclaimable += kind_bytes(kind).saturating_sub(shared);
-            }
-        }
-        (files, logical, reclaimable)
-    };
-    let suggested = sum_groups(&SUGGESTED);
-    let window = sum_groups(&[
-        Group::ImgOrig,
-        Group::Rec,
-        Group::Video,
-        Group::Migrate,
-        Group::Business,
-    ]);
     let never_kinds = ["file", "rec_file", "rec_other", "attach_other"];
     let never: u64 = never_kinds.iter().map(|kind| kind_bytes(kind)).sum();
     let db_storage: u64 = scan
@@ -890,11 +866,12 @@ pub fn plan_value(scan: &Scan) -> Value {
         .unwrap_or(0);
     json!({
         "wxid": scan.wxid,
+        "orphan_hd_count":suggested.summary.orphan_hd_count,
         "suggested": {"groups": SUGGESTED.iter().map(|g| format!("{g:?}")).collect::<Vec<_>>(),
-            "files": suggested.0, "logical_bytes": suggested.1, "reclaimable_bytes": suggested.2,
+            "files": suggested.total_files, "logical_bytes": suggested.total_bytes, "reclaimable_bytes": suggested.reclaimable_bytes,
             "note": "低风险建议集：缩略图可再生（可能随浏览回填）、高清副本退回普通清晰度、缓存可重建"},
         "window_required": {"groups": ["ImgOrig","Rec","Video","Migrate","Business"],
-            "files": window.0, "logical_bytes": window.1, "reclaimable_bytes": window.2,
+            "files": window.total_files, "logical_bytes": window.total_bytes, "reclaimable_bytes": window.reclaimable_bytes,
             "note": "不可再生内容：需显式 --chat 或 --before 才可清理；chat_file 建议用 clean export-files 归档而非删除"},
         "never_clean": {"kinds": never_kinds, "bytes": never,
             "db_storage_bytes": db_storage, "misc_bytes": misc,

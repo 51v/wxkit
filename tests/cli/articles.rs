@@ -127,6 +127,23 @@ fn official_push_queries_and_exports_local_articles() -> Result<()> {
         out.to_str().unwrap(),
     ])?;
     assert_eq!(export["count"], 1);
+    assert_eq!(export["truncated"], false);
+    let other = f.tmp.path().join("partial.jsonl");
+    let page = f.json(&[
+        "mp",
+        "export",
+        "--format",
+        "jsonl",
+        "--limit",
+        "1",
+        "--tz",
+        "+08:00",
+        "--out",
+        other.to_str().unwrap(),
+    ])?;
+    assert_eq!(page["exported"], 1);
+    assert_eq!(page["has_more"], true);
+    assert!(page["total_matched"].as_u64().unwrap() > 1);
     let record: Value = serde_json::from_str(fs::read_to_string(&out)?.trim())?;
     assert_eq!(record["url"], "https://mp.weixin.qq.com/s/weekly");
     let protected = f.root.join(ACCOUNT).join("report.jsonl");

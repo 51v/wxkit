@@ -1,14 +1,14 @@
 [package]
 name = "wxkit"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 rust-version = "1.89"
 license = "MIT"
-description = "Read and audit WeChat 4.x local databases offline: chats, messages, attachments and articles, with a strict read-only guarantee"
+description = "WeChat 4.x CLI and MCP with local read-only queries by default, Moments, media decryption and reports. Opt in to downloads, webhooks, HTTP serving or quarantine cleanup."
 repository = "https://github.com/liusheng22/wxkit"
 homepage = "https://liusheng22.github.io/wxkit/"
 readme = "README.en.md"
-keywords = ["wechat", "sqlcipher", "sqlite", "cli", "forensics"]
+keywords = ["wechat", "sqlcipher", "moments", "cli", "mcp"]
 categories = ["command-line-utilities", "database", "cryptography"]
 
 [dependencies]

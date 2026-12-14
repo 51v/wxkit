@@ -45,6 +45,33 @@ fn batch_id(value: &Value) -> String {
 }
 
 #[test]
+fn orphan_hd_and_bounded_details() -> Result<()> {
+    let fx = setup()?;
+    let hd = fx.file(
+        &format!(
+            "msg/attach/{}/2024-01/Img/orphan_h.dat",
+            fx.md5hex(super::fixture::USER)
+        ),
+        200,
+    )?;
+    fx.age(&hd, OLD_DAYS)?;
+    let plan = json(run_clean(
+        &fx,
+        &["clean", "plan", "--details", "--details-limit", "1"],
+    )?);
+    let estimate = json(run_clean(&fx, &["storage", "plan"])?);
+    assert_eq!(
+        estimate["suggested"]["reclaimable_bytes"],
+        plan["reclaimable_bytes"]
+    );
+    assert_eq!(estimate["orphan_hd_count"], 1);
+    assert_eq!(plan["returned_details"], 1);
+    assert_eq!(plan["details_truncated"], true);
+    assert_eq!(plan["total_files"], 4);
+    Ok(())
+}
+
+#[test]
 fn plan_lists_suggested_and_respects_guards() -> Result<()> {
     let fx = setup()?;
     let output = run_clean(&fx, &["clean", "plan"])?;
@@ -730,5 +757,27 @@ fn clean_uses_resource_attribution_and_blocks_shared() -> Result<()> {
         .account()
         .join(format!("msg/video/2023-11/{video_shared}.mp4"))
         .exists());
+    Ok(())
+}
+
+#[test]
+fn before_is_exclusive_at_local_midnight() -> Result<()> {
+    use std::time::{Duration, UNIX_EPOCH};
+    let f = Fixture::new()?;
+    f.contact_db()?;
+    let midnight = 1735660800_u64;
+    for ts in [midnight - 1, midnight, midnight + 1] {
+        let path = f.file(&format!("cache/2024-12/{ts}"), 12)?;
+        fs::File::open(path)?.set_modified(UNIX_EPOCH + Duration::from_secs(ts))?;
+    }
+    for before in ["2025-01-01", "2025-01-01T00:00:00", "1735660800"] {
+        let r = json(run_clean(
+            &f,
+            &["clean", "plan", "--before", before, "--tz", "+08:00"],
+        )?);
+        assert_eq!(r["total_files"], 1);
+        assert_eq!(r["until"], midnight);
+        assert_eq!(r["tz"], "+08:00");
+    }
     Ok(())
 }

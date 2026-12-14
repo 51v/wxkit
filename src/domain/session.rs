@@ -64,7 +64,11 @@ impl UnreadScope {
     }
 }
 
-fn notification(book: &ContactBook, username: &str, layout: NotificationLayout) -> Notification {
+pub(super) fn notification(
+    book: &ContactBook,
+    username: &str,
+    layout: NotificationLayout,
+) -> Notification {
     if matches!(
         username,
         "@placeholder_foldgroup" | "brandsessionholder" | "brandservicesessionholder"
@@ -117,7 +121,11 @@ pub fn list(
 #[derive(Clone, Copy)]
 pub enum Feed {
     Unread(UnreadScope),
-    Since(i64),
+    Since {
+        since: i64,
+        until: Option<i64>,
+        offset: usize,
+    },
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -139,7 +147,7 @@ fn select(
         ("NULL", "")
     };
     let (filter, order, since) = match feed {
-        Some(Feed::Since(ts)) => ("", "s.last_timestamp DESC", Some(ts)),
+        Some(Feed::Since { .. }) => ("", "s.last_timestamp DESC", None::<i64>),
         Some(Feed::Unread(_)) => (
             "AND s.unread_count > 0",
             "s.sort_timestamp DESC, s.last_timestamp DESC",
@@ -243,19 +251,7 @@ pub fn feed(
     layout: NotificationLayout,
 ) -> Result<Value> {
     let (sessions, exact_ids, totals, breakdown) = dbs.read("session/session.db", |db| {
-        let mut sessions = select(
-            db,
-            book,
-            hidden,
-            if matches!(mode, Feed::Unread(_)) {
-                usize::MAX
-            } else {
-                limit.min(100)
-            },
-            0,
-            Some(mode),
-            layout,
-        )?;
+        let mut sessions = select(db, book, hidden, usize::MAX, 0, Some(mode), layout)?;
         let mut totals = UnreadTotal::default();
         let mut breakdown = NotificationTotals::default();
         let mut exact_ids = BTreeMap::new();
@@ -283,66 +279,147 @@ pub fn feed(
         }
         Ok((sessions, exact_ids, totals, breakdown))
     })?;
-    let since = match mode {
-        Feed::Since(ts) => Some(ts),
-        Feed::Unread(_) => None,
-    };
+    if let Feed::Since {
+        since,
+        until,
+        offset,
+    } = mode
+    {
+        return new_messages(
+            dbs,
+            book,
+            sessions,
+            (Some(since), until),
+            offset,
+            limit,
+            per_chat,
+            raw,
+        );
+    }
     let queries: Vec<_> = sessions
         .iter()
         .map(|s| message::Query {
             chat: Some(&s.username),
             server_ids: exact_ids.get(&s.username).map(Vec::as_slice),
-            since,
+            since: None,
             until: None,
             keyword: None,
             offset: 0,
             raw,
             desc: false,
-            limit: match mode {
-                Feed::Unread(_) => per_chat
-                    .min(20)
-                    .min(usize::try_from(s.unread_count.max(1)).unwrap_or(usize::MAX)),
-                Feed::Since(_) => per_chat.min(100),
-            },
+            limit: per_chat
+                .min(20)
+                .min(usize::try_from(s.unread_count.max(1)).unwrap_or(usize::MAX)),
         })
         .collect();
     let (batches, skipped) = message::query_many(dbs, book, &queries)?;
     let mut chats = Vec::new();
-    let mut total_messages = 0;
+    let mut decode_error_count = 0;
     for (s, messages) in sessions.into_iter().zip(batches) {
-        total_messages += messages.len();
+        decode_error_count += messages.iter().filter(|m| m.decode_error).count();
         let mut chat = json!({"username":s.username, "display_name":s.display_name, "kind":s.kind,
             "is_group":s.is_group,"unread_count":s.unread_count,"last_timestamp":s.last_timestamp,
             "notification":s.notification});
-        match mode {
-            Feed::Unread(_) => {
-                chat["summary"] = json!(s.summary);
-                chat["messages_basis"] = json!(if per_chat == 0 {
-                    "not_requested"
-                } else if exact_ids.contains_key(&s.username) {
-                    "unread_list"
-                } else {
-                    "recent_preview"
-                });
-                if let Some(ids) = exact_ids.get(&s.username) {
-                    chat["unread_ids_requested"] = json!(ids.len());
-                }
+        {
+            chat["summary"] = json!(s.summary);
+            chat["messages_basis"] = json!(if per_chat == 0 {
+                "not_requested"
+            } else if exact_ids.contains_key(&s.username) {
+                "unread_list"
+            } else {
+                "recent_preview"
+            });
+            if let Some(ids) = exact_ids.get(&s.username) {
+                chat["unread_ids_requested"] = json!(ids.len());
             }
-            Feed::Since(_) => chat["message_count"] = json!(messages.len()),
         }
         chat["messages"] = serde_json::to_value(messages)?;
         chats.push(chat);
     }
-    Ok(match mode {
-        Feed::Unread(_) => {
-            json!({"chats":chats,"total_unread_chats":totals.chats,"total_unread_messages":totals.messages,
+    Ok(
+        json!({"chats":chats,"total_unread_chats":totals.chats,"total_unread_messages":totals.messages,
                 "notification_layout":layout,"unread_by_notification":breakdown,"skipped_shards":skipped,
-                "count_basis":"local_session_database"})
+                "decode_error_count":decode_error_count,"count_basis":"local_session_database"}),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn new_messages(
+    dbs: &Databases<'_>,
+    book: &ContactBook,
+    mut sessions: Vec<Session>,
+    range: (Option<i64>, Option<i64>),
+    offset: usize,
+    limit: usize,
+    per_chat: usize,
+    raw: bool,
+) -> Result<Value> {
+    // 先按实际消息时间统计，SessionTable 的末条时间可能在所查窗口之外。
+    let names: Vec<_> = sessions.iter().map(|s| s.username.clone()).collect();
+    let mut totals = BTreeMap::<String, (usize, i64, usize)>::new();
+    let mut skipped = vec![];
+    if !names.is_empty() {
+        let (parts, missing) = message::analyze(
+            dbs,
+            book,
+            &names,
+            range,
+            &[],
+            |part: &mut BTreeMap<String, (usize, i64, usize)>, m| {
+                let entry = part.entry(m.chat_username).or_insert((0, i64::MIN, 0));
+                entry.0 += 1;
+                entry.1 = entry.1.max(m.create_time);
+                entry.2 += usize::from(m.decode_error);
+            },
+        )?;
+        skipped = missing;
+        for (id, (count, last, errors)) in parts.into_iter().flatten() {
+            let entry = totals.entry(id).or_insert((0, i64::MIN, 0));
+            entry.0 += count;
+            entry.1 = entry.1.max(last);
+            entry.2 += errors;
         }
-        Feed::Since(ts) => {
-            json!({"since":ts,"chats":chats,"total_chats":chats.len(),"total_messages":total_messages,"skipped_shards":skipped})
-        }
-    })
+    }
+    sessions.retain(|s| totals.contains_key(&s.username));
+    sessions.sort_by_key(|s| std::cmp::Reverse(totals[&s.username].1));
+    let matched = sessions.len();
+    let total: usize = totals.values().map(|v| v.0).sum();
+    let errors: usize = totals.values().map(|v| v.2).sum();
+    let sessions: Vec<_> = sessions
+        .into_iter()
+        .skip(offset)
+        .take(limit.min(100))
+        .collect();
+    let queries: Vec<_> = sessions
+        .iter()
+        .map(|s| message::Query {
+            chat: Some(&s.username),
+            server_ids: None,
+            keyword: None,
+            since: range.0,
+            until: range.1,
+            raw,
+            limit: per_chat.min(100),
+            offset: 0,
+            desc: false,
+        })
+        .collect();
+    let (batches, missing) = message::query_many(dbs, book, &queries)?;
+    anyhow::ensure!(
+        queries.is_empty() || per_chat == 0 || missing == skipped,
+        "统计期间可读分片发生变化，请重试"
+    );
+    let mut chats = vec![];
+    let mut returned = 0;
+    for (s, messages) in sessions.into_iter().zip(batches) {
+        let (n, last, errors) = totals[&s.username];
+        returned += messages.len();
+        chats.push(json!({"username":s.username,"display_name":s.display_name,"kind":s.kind,"is_group":s.is_group,"unread_count":s.unread_count,"notification":s.notification,"last_timestamp":last,
+ "message_count":messages.len(),"total_messages":n,"returned_messages":messages.len(),"truncated":n>messages.len(),"decode_error_count":errors,"messages":messages}));
+    }
+    Ok(
+        json!({"since":range.0,"until":range.1,"offset":offset,"total_chats":matched,"total_messages":total,"total_chats_matched":matched,"returned_chats":chats.len(),"chats_truncated":matched>chats.len(),"total_messages_matched":total,"returned_messages":returned,"messages_truncated":returned<total,"has_more":offset.saturating_add(chats.len())<matched,"decode_error_count":errors,"skipped_shards":skipped,"chats":chats}),
+    )
 }
 
 #[cfg(test)]

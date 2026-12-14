@@ -41,6 +41,8 @@ pub enum Scope {
     Chat,
     Emoji,
     Favorite,
+    /// 朋友圈和联系人库
+    Sns,
     /// 公众号推送分片和联系人库
     Articles,
     /// 媒体映射库：message_resource / media_N / hardlink / message_fts
@@ -53,11 +55,13 @@ impl Scope {
             Self::All => true,
             Self::Emoji => rel == "emoticon/emoticon.db",
             Self::Favorite => rel == "favorite/favorite.db",
+            Self::Sns => matches!(rel, "sns/sns.db" | "contact/contact.db"),
             Self::Articles => rel == "contact/contact.db" || is_article_shard(rel),
             Self::Chat => {
                 matches!(rel, "contact/contact.db" | "session/session.db")
                     || rel
                         .strip_prefix("message/message_")
+                        .or_else(|| rel.strip_prefix("message/msg_"))
                         .and_then(|s| s.strip_suffix(".db"))
                         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
             }
@@ -142,6 +146,7 @@ impl Account {
                     Some("message") => "message",
                     Some("emoticon") => "emoticon",
                     Some("favorite") => "favorite",
+                    Some("sns") => "sns",
                     _ => "other",
                 };
                 let mut header = [0; 16];

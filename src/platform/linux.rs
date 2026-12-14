@@ -29,6 +29,20 @@ fn xdg(name: &str, fallback: PathBuf) -> PathBuf {
         .unwrap_or(fallback)
 }
 
+pub fn kvcomm_dirs(data_root: &Path) -> Vec<PathBuf> {
+    let mut dirs = super::nearby_kvcomm(data_root);
+    if let Ok(home) = crate::core::paths::home() {
+        for base in [
+            xdg("XDG_DATA_HOME", home.join(".local/share")),
+            xdg("XDG_CONFIG_HOME", home.join(".config")),
+        ] {
+            let root = base.join("xwechat");
+            dirs.extend([root.join("net/kvcomm"), root.join("ilink/kvcomm")]);
+        }
+    }
+    dirs
+}
+
 pub fn storage(home: &Path) -> (PathBuf, PathBuf) {
     (
         xdg("XDG_DATA_HOME", home.join(".local/share")).join("wxkit"),

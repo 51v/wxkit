@@ -105,6 +105,21 @@ pub fn verify_db_key(path: &Path, key: &[u8; 32], preferred: KeyMode) -> Result<
     Ok(verify_page_key(&read_page(path)?, key, preferred))
 }
 
+fn database_page_count(header: &[u8], pages: &[[u8; PAGE_SIZE]]) -> usize {
+    // SQLite 仅在变更计数器与 version-valid-for 一致时采信非零页数。
+    // 只忽略已认证首页声明的范围之外、整段全零的预留空间。
+    let count = u32::from_be_bytes(header[28..32].try_into().unwrap()) as usize;
+    if header[16..18] == (PAGE_SIZE as u16).to_be_bytes()
+        && header[24..28] == header[92..96]
+        && (1..pages.len()).contains(&count)
+        && pages[count..].as_flattened().iter().all(|&b| b == 0)
+    {
+        count
+    } else {
+        pages.len()
+    }
+}
+
 pub fn decrypt_db_bytes(
     source: &[u8],
     log: &[u8],
@@ -129,8 +144,11 @@ pub fn decrypt_db_bytes(
         ensure!(source.len().is_multiple_of(PAGE_SIZE), "加密数据库长度无效");
         let (key, mode) = material.context("缺少此数据库的密钥")?;
         let cipher = PageCipher::new(key, source[..16].try_into().unwrap(), mode);
-        let mut db = Vec::with_capacity(source.len());
-        for (index, image) in source.as_chunks::<PAGE_SIZE>().0.iter().enumerate() {
+        let pages = source.as_chunks::<PAGE_SIZE>().0;
+        let mut db = cipher.decrypt_page_image(&pages[0], 1)?;
+        let count = database_page_count(&db, pages);
+        db.reserve_exact((count - 1) * PAGE_SIZE);
+        for (index, image) in pages[..count].iter().enumerate().skip(1) {
             cipher.append_database_page(&mut db, image, index + 1)?;
         }
         wal::replay(&mut db, log, PAGE_SIZE, |n, image| {

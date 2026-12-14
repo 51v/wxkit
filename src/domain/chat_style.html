@@ -1,0 +1,41 @@
+<style>
+:root{color-scheme:light dark;--bg:#ededed;--paper:white;--muted:#626769;--green:#95ec69;--ink:#19201b}
+@media(prefers-color-scheme:dark){:root{--bg:#121414;--paper:#252928;--muted:#b0b8b4;--green:#236243;--ink:#f5f8f6}}
+body{margin:auto;max-width:50rem;background:var(--bg);color:var(--ink);font:1rem/1.6 system-ui,sans-serif;overflow-wrap:anywhere}
+header,main{padding:1rem}header{position:sticky;top:0;background:var(--bg);border-bottom:1px solid #8884}
+h1{font-size:1.25rem;margin:0}p,small,h2{font-size:.84rem;color:var(--muted);margin:.3rem 0}
+nav{display:flex;gap:.5rem;margin-top:.8rem}input,select{border:1px solid #8886;border-radius:.6rem;background:var(--paper);padding:.6rem;font:inherit;min-width:0}input{flex:1}select{max-width:42%}
+h2{text-align:center;margin:1.4rem 0}article{display:flex;gap:.7rem;margin:1rem 0}article>div{max-width:78%}
+b{background:#316b58;color:white;width:2.45rem;height:2.45rem;text-align:center;line-height:2.45rem;border-radius:.7rem}
+.bubble{white-space:pre-wrap;background:var(--paper);padding:.6rem .9rem;border-radius:.1rem .8rem .8rem;width:fit-content}
+.self{flex-direction:row-reverse}.self b{background:#4c648c}.self small{display:block;text-align:right}.self .bubble{background:var(--green);margin-left:auto;border-radius:.8rem .1rem .8rem .8rem}
+img,video,audio{display:block;max-width:100%;max-height:30rem;border-radius:.4rem}summary{cursor:pointer}details{font-size:.85rem}[hidden]{display:none}
+</style><body>
+<script>
+document.addEventListener('DOMContentLoaded',()=>{
+ const search=document.querySelector('#search'), sender=document.querySelector('#sender');
+ const sections=Array.from(document.querySelectorAll('section'),section=>({
+   section,
+   messages:Array.from(section.querySelectorAll('article'),msg=>({msg,text:msg.textContent.toLowerCase()}))
+ }));
+ let timer;
+ function filter(){
+   clearTimeout(timer);
+   const q=search.value.trim().toLowerCase(), who=sender.selectedIndex>0 ? sender.value : null;
+   for(const {section,messages} of sections){
+     let visible=false;
+     for(const {msg,text} of messages){
+       const hide=(who!==null && msg.dataset.sender!==who) || !text.includes(q);
+       if(msg.hidden!==hide) msg.hidden=hide;
+       if(!hide) visible=true;
+     }
+     section.hidden=!visible;
+   }
+ }
+ search.addEventListener('input',()=>{
+   clearTimeout(timer);
+   timer=setTimeout(filter,120);
+ });
+ sender.addEventListener('change',filter);
+});
+</script>

@@ -61,6 +61,23 @@ trap cleanup EXIT
 echo "下载：$URL" >&2
 curl -fsSL --retry 3 --retry-delay 1 -o "$TMP_DIR/$ASSET" "$URL"
 
+curl -fsSL --retry 3 --retry-delay 1 -o "$TMP_DIR/SHA256SUMS" "${URL%/*}/SHA256SUMS"
+
+expected="$(awk -v asset="$ASSET" 'NF == 2 && $2 == asset { print tolower($1) }' "$TMP_DIR/SHA256SUMS")"
+if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+  echo "SHA256SUMS 缺少唯一有效的校验值：$ASSET" >&2
+  exit 1
+fi
+if command -v sha256sum >/dev/null 2>&1; then
+  actual="$(sha256sum < "$TMP_DIR/$ASSET")"
+else
+  actual="$(shasum -a 256 < "$TMP_DIR/$ASSET")"
+fi
+if [[ "${actual%% *}" != "$expected" ]]; then
+  echo "SHA-256 校验失败：$ASSET" >&2
+  exit 1
+fi
+
 mkdir -p "$INSTALL_DIR"
 tar -xzf "$TMP_DIR/$ASSET" -C "$TMP_DIR"
 

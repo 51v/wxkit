@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>微信占了 80GB：先盘点，再清理，全程可撤销</title>
+<title>微信占了 80GB：先盘点，再清理，隔离后可还原</title>
 <style>
   :root{
     --ink:#1a1d21; --paper:#fcfcf9; --muted:#6b7280; --rule:#d8d5cc; --accent:#0f62fe;
@@ -83,7 +83,7 @@
 
 <header class="article" data-od-id="headline">
   <div class="eyebrow">实用教程</div>
-  <h1>微信占了 80GB：先盘点，再清理，全程可撤销</h1>
+  <h1>微信占了 80GB：先盘点，再清理，隔离后可还原</h1>
   <p class="deck">清缓存最怕的不是清不掉，而是清完聊天记录里的图片全变叹号。这篇文章讲怎么先看清楚每一 GB 是什么，再做一次可以回滚的清理。</p>
   <div class="byline">刘胜 · 傍晚写 Rust CLI 工具 · 2026年12月</div>
 </header>
@@ -91,9 +91,9 @@
 <pre>$ wxkit storage summary
   总占用 83.7 GB（1,042,376 个文件）
   cache 2.1 GB · temp 0.6 GB · 缩略图 6.3 GB · 视频封面 1.1 GB
-  建议清理（只读预览）→ 12.4 GB 可释放</pre>
+  建议清理（只读预览）→ 预计回收后可释放 12.4 GB</pre>
 </div>
-<p class="figcap">先盘点，再动手。全程只读，清理前有完整预览。</p>
+<p class="figcap">先盘点，再动手。盘点和预览只读，执行前请核对范围。</p>
 
 <main data-od-id="body">
 
@@ -111,34 +111,30 @@ $ wxkit storage files --min-size 100M --ext mp4 --limit 50</pre></figure>
 
 <p>4.x 的目录里，<code>db_storage</code> 是聊天数据库（绝对不能动），
 <code>msg/attach</code> 是图片原件，<code>msg/video</code> 是视频，
-<code>cache/temp</code> 是缓存和临时文件，<code>migrate</code> 是版本迁移残留。
-wxkit 的盘点会把每一类的大小、文件数、去重和硬链接关系都列出来。</p>
+<code>cache</code> 和 <code>temp</code> 是缓存和临时文件，<code>msg/migrate</code> 是版本迁移残留。
+盘点列出各类文件的大小和数量。Windows 暂不支持硬链接去重。</p>
 
 <h2>第二步：哪些能清，哪些不能</h2>
 
 <table>
 <tr><th>类别</th><th>判断</th></tr>
-<tr><td>cache / temp / migrate</td><td>可清，微信会自己重建</td></tr>
+<tr><td>cache / temp / migrate</td><td>cache 和 temp 属于建议集。migrate 需限定范围并单独核对</td></tr>
 <tr><td>缩略图（thumb）</td><td>仅当本地存在原件或高清版时才清，默认校验</td></tr>
 <tr><td>图片原件（img-orig）</td><td>谨慎——清了聊天里的图就没了</td></tr>
 <tr><td>db_storage / 密钥 / 配置</td><td>永不进入候选，代码层面禁止</td></tr>
 </table>
 
 <div class="pull"><p>清理的唯一入口是隔离区：文件先移动到微信目录外的隔离区，
-记录清单，任何一步都能整体回滚。唯一物理删除是 <code>gc --force</code>，且永远
-碰不到聊天数据库和备份。</p></div>
+同卷移动不会立即释放磁盘空间。回收前可按清单还原。执行 <code>clean gc --force</code> 物理删除后才可能腾出空间，届时无法回滚。</p></div>
 
 <h2>第三步：预览 → 执行 → 确认</h2>
 
-<figure><pre>$ wxkit clean plan                  # 只读预览：清什么、释放多少
-$ wxkit clean plan --kind cache,temp --details
-$ wxkit clean run --execute --yes   # 移入隔离区（不是删除）
-$ wxkit clean verify --batch <批次>
-$ wxkit clean restore --batch <批次>   # 后悔了一键放回原位</pre></figure>
+<figure><pre>$ wxkit clean plan --kind cache,temp --details
+$ wxkit clean run --kind cache,temp --execute --yes   # 移入隔离区（不是删除）
+$ wxkit clean verify --batch &lt;批次&gt;
+$ wxkit clean restore --batch &lt;批次&gt;   # 后悔了一键放回原位</pre></figure>
 
-<p>几条护栏值得知道：24 小时内修改过的文件默认跳过；被多个会话共享的
-硬链接文件默认跳过；执行前确认微信完全退出；超过 20GB 或 20 万文件要
-二次确认。</p>
+<p>预览和执行都只选 <code>cache,temp</code>。执行前须完全退出微信。默认跳过最近 24 小时修改的文件，Windows 上共享硬链接保护暂不生效。交互模式超过 20 GiB 或 20 万个文件时要二次确认，即使传入 <code>--yes</code> 也会询问。非交互模式使用 <code>--yes</code> 即可确认，包括超大批次。</p>
 
 <p>本机实测：83.7GB 的目录里，cache + temp 就有 2.1GB，
 缩略图 + 视频封面约 7GB，而这些都不影响聊天内容本身。</p>

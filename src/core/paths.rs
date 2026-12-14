@@ -149,6 +149,33 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 pub fn lock_file(dir: &Path, name: &OsStr) -> Result<File> {
+    let file = open_lock_file(dir, name)?;
+    file.lock()?;
+    Ok(file)
+}
+
+pub(crate) fn lock_with_timeout(
+    dir: &Path,
+    name: &OsStr,
+    timeout: std::time::Duration,
+) -> Result<File> {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let file = open_lock_file(dir, name)?;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::WouldBlock) => {
+                let left = timeout.saturating_sub(start.elapsed());
+                ensure!(!left.is_zero(), "等待写锁超时，请稍后重试");
+                std::thread::sleep(left.min(Duration::from_millis(50)));
+            }
+            Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
+    }
+}
+
+fn open_lock_file(dir: &Path, name: &OsStr) -> Result<File> {
     let path = dir.join(name);
     if let Ok(meta) = fs::symlink_metadata(&path) {
         ensure!(meta.is_file(), "锁文件路径无效");
@@ -160,7 +187,5 @@ pub fn lock_file(dir: &Path, name: &OsStr) -> Result<File> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let file = options.open(path)?;
-    file.lock()?;
-    Ok(file)
+    Ok(options.open(path)?)
 }

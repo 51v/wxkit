@@ -31,6 +31,15 @@ use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
 };
 
+pub fn kvcomm_dirs(data_root: &Path) -> Vec<PathBuf> {
+    let mut dirs = super::nearby_kvcomm(data_root);
+    if let Some(base) = std::env::var_os("APPDATA") {
+        let root = PathBuf::from(base).join("Tencent/xwechat");
+        dirs.extend([root.join("net/kvcomm"), root.join("ilink/kvcomm")]);
+    }
+    dirs
+}
+
 const MAX_USER_ADDRESS: usize = 0x0000_7FFF_FFFF_FFFF;
 const CHUNK_SIZE: usize = 1024 * 1024;
 const OVERLAP: usize = 256;

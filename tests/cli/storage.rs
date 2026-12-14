@@ -221,12 +221,10 @@ fn plan_suggested_reclaimable_excludes_never_clean() -> Result<()> {
     let output = run(&fx.root, &fx.user, &args(&["storage", "plan"]))?;
     let value = json(output);
     let suggested = &value["suggested"];
-    // thumb(10+20+30) + img_hd(200) + cache(64) + temp(32)
-    assert_eq!(suggested["logical_bytes"], 356);
-    assert_eq!(suggested["files"], 6);
-    let window = &value["window_required"];
-    // img_orig(100+999，含未归因) + rec_img(50) + rec_video(500) + video(700) + migrate(0) + business(16)
-    assert_eq!(window["logical_bytes"], 2365);
+    // 近期文件受保护，盘点总量不能充当可清理量。
+    assert_eq!(suggested["logical_bytes"], 0);
+    assert_eq!(suggested["files"], 0);
+    assert_eq!(value["window_required"]["reclaimable_bytes"], 0);
     let never = &value["never_clean"];
     // file(400) + rec_file(300) + rec_other(0) + attach_other(0)
     assert_eq!(never["bytes"], 700);

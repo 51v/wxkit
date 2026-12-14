@@ -10,6 +10,8 @@ pub const DB: &str = "contact/contact.db";
 pub struct Contact {
     pub username: String,
     pub display_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_display_name: Option<String>,
     pub remark: String,
     pub nick_name: String,
     pub alias: String,
@@ -163,6 +165,7 @@ impl Contact {
         let kind = kind(&username, 0);
         Self {
             display_name: username.clone(),
+            group_display_name: None,
             username,
             kind,
             is_group: kind == "group",
@@ -181,6 +184,7 @@ impl Contact {
     fn matches(&self, lower: &str) -> bool {
         [
             &self.username,
+            &self.display_name,
             &self.remark,
             &self.nick_name,
             &self.alias,
@@ -194,6 +198,8 @@ impl Contact {
 #[derive(Default)]
 pub struct ContactBook {
     contacts: BTreeMap<String, Contact>,
+    pub readable: bool,
+    cards: BTreeMap<String, BTreeMap<String, String>>,
     members: BTreeMap<String, Vec<String>>,
     labels: BTreeMap<i64, Label>,
 }
@@ -357,6 +363,7 @@ impl ContactBook {
                 book.contacts.entry(username.clone()).or_insert(Contact {
                     username,
                     display_name,
+                    group_display_name: None,
                     remark,
                     nick_name,
                     alias,
@@ -371,7 +378,10 @@ impl ContactBook {
                 });
             }
         }
-        if has_table(db, "chat_room")? {
+        if has_table(db, "chat_room")?
+            && has_table(db, "chatroom_member")?
+            && has_table(db, "name2id")?
+        {
             let mut stmt = db.prepare("SELECT DISTINCT r.username, n.username
                 FROM chat_room r LEFT JOIN chatroom_member m ON m.room_id=r.id
                 LEFT JOIN (SELECT rowid AS member_id, username FROM name2id) n ON n.member_id=m.member_id
@@ -389,9 +399,95 @@ impl ContactBook {
                     .member_count = Some(members.len());
             }
         }
+        if has_table(db, "chat_room")? {
+            let columns = |table: &str| -> Result<Vec<String>> {
+                Ok(db
+                    .prepare("SELECT lower(name) FROM pragma_table_info(?)")?
+                    .query_map([table], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?)
+            };
+            let cols = columns("chat_room")?;
+            for col in ["ext_buffer", "room_data"] {
+                if !cols.iter().any(|s| s == col) {
+                    continue;
+                }
+                let mut stmt = db.prepare(&format!(
+                    "SELECT username,{col} FROM chat_room WHERE username IS NOT NULL"
+                ))?;
+                let mut rows = stmt.query([])?;
+                while let Some(r) = rows.next()? {
+                    let room: String = r.get(0)?;
+                    let ValueRef::Blob(buf) = r.get_ref(1)? else {
+                        continue;
+                    };
+                    // RoomData 的重复成员字段，每项的 1、2 分别为用户名和群内显示名。
+                    for member in top_level_bytes(buf, 1).unwrap_or_default() {
+                        let field = |n| nonempty_text(top_level_bytes(member, n)?.first()?);
+                        if let (Some(id), Some(card)) = (field(1), field(2)) {
+                            let members = book.members.entry(room.clone()).or_default();
+                            if !members.contains(&id) {
+                                members.push(id.clone())
+                            }
+                            book.cards.entry(room.clone()).or_default().insert(id, card);
+                        }
+                    }
+                    if let Some(members) = book.members.get(&room) {
+                        book.contacts
+                            .entry(room.clone())
+                            .or_insert_with(|| Contact::unnamed(room))
+                            .member_count = Some(members.len());
+                    }
+                }
+            }
+            let cols = columns("chatroom_member")?;
+            if let Some(col) = ["display_name", "room_nickname", "nick_name"]
+                .into_iter()
+                .find(|k| cols.iter().any(|s| s == k))
+            {
+                if has_table(db, "name2id")? {
+                    let mut stmt=db.prepare(&format!("SELECT r.username,n.username,m.{col} FROM chatroom_member m JOIN chat_room r ON r.id=m.room_id JOIN name2id n ON n.rowid=m.member_id WHERE trim(m.{col})!='' AND r.username IS NOT NULL AND n.username IS NOT NULL"))?;
+                    let mut rows = stmt.query([])?;
+                    while let Some(r) = rows.next()? {
+                        book.cards
+                            .entry(r.get(0)?)
+                            .or_default()
+                            .insert(r.get(1)?, r.get(2)?);
+                    }
+                }
+            }
+        }
+        book.readable = true;
         Ok(book)
     }
-
+    pub fn with_titles(mut self, sources: &super::Databases<'_>) -> Self {
+        let _=sources.read("session/session.db",|db|{
+            if has_table(db,"SessionNoContactInfoTable")?{
+                let mut stmt=db.prepare("SELECT username,session_title FROM SessionNoContactInfoTable WHERE username LIKE '%@chatroom' AND trim(session_title)!=''")?;
+                let mut rows=stmt.query([])?;
+                while let Some(r)=rows.next()?{
+                    let id:String=r.get(0)?;
+                    let c=self.contacts.entry(id.clone()).or_insert_with(||Contact::unnamed(id));
+                    if c.display_name==c.username{c.display_name=r.get(1)?;}
+                }
+            }
+            Ok(())
+        });
+        self
+    }
+    pub fn card(&self, room: &str, user: &str) -> Option<&str> {
+        self.cards.get(room)?.get(user).map(String::as_str)
+    }
+    pub fn card_sender(&self, room: &str, name: &str) -> Result<Option<String>> {
+        let mut matches = self
+            .cards
+            .get(room)
+            .into_iter()
+            .flatten()
+            .filter(|(_, s)| s.as_str() == name);
+        let first = matches.next();
+        ensure!(matches.next().is_none(), "群名片重名，请指定发送人微信 ID");
+        Ok(first.map(|(id, _)| id.clone()))
+    }
     pub fn get(&self, username: &str) -> Option<&Contact> {
         self.contacts.get(username)
     }
@@ -455,7 +551,15 @@ impl ContactBook {
         let mut candidates: Vec<_> = self
             .contacts
             .values()
-            .filter(|c| [c.remark.as_str(), &c.nick_name, &c.alias].contains(&query))
+            .filter(|c| {
+                [
+                    c.display_name.as_str(),
+                    c.remark.as_str(),
+                    &c.nick_name,
+                    &c.alias,
+                ]
+                .contains(&query)
+            })
             .take(10)
             .collect();
         if candidates.is_empty() {
@@ -479,7 +583,8 @@ impl ContactBook {
         if let Some(contact) = one_match(&aliases)? {
             return Ok(contact);
         }
-        self.resolve_chat(query)?.context("未找到联系人")
+        self.resolve_chat(query)?
+            .context(crate::cli::NotFound("未找到联系人"))
     }
 
     pub fn group_members(&self, room: &str) -> Result<Vec<Contact>> {
@@ -490,9 +595,13 @@ impl ContactBook {
             .into_iter()
             .flatten()
             .map(|name| {
-                self.get(name)
+                let mut c = self
+                    .get(name)
                     .cloned()
-                    .unwrap_or_else(|| Contact::unnamed(name.clone()))
+                    .unwrap_or_else(|| Contact::unnamed(name.clone()));
+                c.group_display_name =
+                    Some(self.card(room, name).unwrap_or(&c.display_name).to_owned());
+                c
             })
             .collect())
     }
@@ -533,7 +642,9 @@ pub fn detail<'a>(
     book: &'a ContactBook,
     query: &str,
 ) -> Result<ContactDetail<'a>> {
-    let contact = book.resolve_detail(query)?;
+    let contact = book
+        .resolve_detail(query)
+        .map_err(crate::cli::invalid_argument)?;
     let mut result = ContactDetail {
         contact,
         signature: None,

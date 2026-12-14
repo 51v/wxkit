@@ -84,7 +84,7 @@
 <header class="article" data-od-id="headline">
   <div class="eyebrow">实用教程</div>
   <h1>微信 4.x 聊天记录导出：不降级、不上传、一条命令</h1>
-  <p class="deck">PyWxDump 们停在 3.x 之后，4.x 用户陷入了「降级换数据」的怪圈。其实本地库格式已经被逆向清楚，这篇文章讲怎么离线、只读、完整地把聊天记录导出来。</p>
+  <p class="deck">PyWxDump 们停在 3.x 之后，4.x 用户陷入了「降级换数据」的怪圈。其实本地库格式已经被逆向清楚，这篇文章讲怎么离线、只读地导出本机已有的聊天记录。</p>
   <div class="byline">刘胜 · 傍晚写 Rust CLI 工具 · 2026年12月</div>
 </header>
 <div class="hero" data-od-id="hero">
@@ -102,31 +102,25 @@
 这篇文章讲怎么在不降级、不登录第三方服务、不把数据传给任何人的前提下，
 把你自己的聊天记录完整导出来。</p>
 
-<h2>先说清楚：数据在你电脑上，不在腾讯服务器</h2>
+<h2>电脑上能查到哪些记录</h2>
 
-<p>PC/Mac 版微信的所有聊天记录都落在本地：<code>~/Library/Containers/com.tencent.xinWeChat/</code>
-（macOS）或 <code>%APPDATA%\Tencent\xwechat_files</code>（Windows，4.x 新版路径）。
-这些库是 SQLCipher 加密的，每个库有独立的 32 字节密钥，密钥只存在于运行中的
-微信进程内存里。所以流程是：先从本机同步密钥，再离线解密读取。</p>
+<p>导出范围取决于本机已有的消息分片和可用密钥。加密库需要先取得并校验密钥，之后可以离线读取快照。</p>
 
-<div class="pull"><p>全程只读。查询和导出不写微信数据目录一个字节；密钥保存在本机
-（权限 0600），没有任何上传。</p></div>
+<div class="pull"><p>离线读库和聊天导出不接触微信进程，也不写微信数据目录。首次从进程取钥涉及微信进程，操作前请核对平台和授权范围。</p></div>
 
 <h2>三步上手</h2>
 
 <p><strong>第一步，安装。</strong>Rust 用户 <code>cargo install wxkit</code>；
 其他人直接到 <a href="https://github.com/liusheng22/wxkit/releases">GitHub Releases</a>
-下载对应平台的二进制（macOS 单文件约 4MB），也可以
+下载对应平台的二进制（macOS 单文件约 13 MB），也可以
 <code>brew install liusheng22/wxkit/wxkit</code>。</p>
 
-<p><strong>第二步，同步密钥。</strong>需要微信在本机登录过一次。工具会启动一个
-临时副本来读取内存中的密钥（macOS 上因为签名限制），或直接读 Windows 的注册表
-和进程内存，密钥经密码学校验后才落盘：</p>
+<p><strong>第二步，同步密钥。</strong>先检查本机密钥。已有同一账号的密钥可用 <code>--reuse-local</code> 离线复用，也可用 <code>--from</code> 导入获授权的 TSV 文件。两种方式都不接触微信进程。</p>
 
-<figure><pre>$ wxkit keys sync
-macOS: quit WeChat first. launching a temporary copy for capture...
-  已捕获 4/4: message/message_resource.db ...
-  keys stored (0600)</pre></figure>
+<figure><pre>$ wxkit keys status --scope chat --json
+$ wxkit keys sync --scope chat --reuse-local --json</pre></figure>
+
+<p>若仍缺钥且有授权，再考虑 <code>wxkit keys sync --scope chat</code> 从进程采集。请先阅读<a href="https://github.com/liusheng22/wxkit/blob/main/docs/compatibility-and-risk.md">平台限制和操作风险</a>。</p>
 
 <p><strong>第三步，查询和导出。</strong></p>
 
@@ -140,7 +134,8 @@ $ wxkit contacts search 老张 --json</pre></figure>
 
 <table>
 <tr><th>内容</th><th>支持</th><th>说明</th></tr>
-<tr><td>文字消息、引用、@</td><td>✅</td><td>含撤回前的原文（库里留了）</td></tr>
+<tr><td>文字消息、引用、@</td><td>✅</td><td>以本机能读取的内容为准</td></tr>
+<tr><td>撤回审计</td><td>仅通知与上下文</td><td><code>messages revoked</code> 提供撤回通知与同一会话、同分片前后文，无法恢复被撤回的原文</td></tr>
 <tr><td>图片 / 文件 / 语音 / 视频</td><td>✅ 定位 + 复制</td><td>通过 protobuf 资源索引归属到会话</td></tr>
 <tr><td>公众号文章</td><td>✅</td><td>可归档正文和图片，离线搜索</td></tr>
 <tr><td>收藏夹</td><td>✅</td><td>列表、搜索、导出</td></tr>
@@ -149,13 +144,11 @@ $ wxkit contacts search 老张 --json</pre></figure>
 
 <h2>常见问题</h2>
 
-<p><strong>微信必须退出吗？</strong>同步密钥时需要完全退出（避免第二个进程抢锁）；
-之后的查询、导出不需要，微信正常开着就行。</p>
+<p><strong>微信必须退出吗？</strong>离线查询和导出无需退出。进程取钥时，macOS 和 Linux 需先完全退出微信，由工具启动临时副本或实例。Windows 可扫描运行中的微信，无需先退出，未运行时也可能启动临时实例。</p>
 
-<p><strong>会被封号吗？</strong>工具不碰微信进程、不碰网络协议、只读本地文件，
-没有触发风控的路径。</p>
+<p><strong>进程取钥有风险吗？</strong>进程采集会接触客户端，无法保证没有风控风险。已有可用密钥时可以直接离线读库。</p>
 
-<p><strong>数据安全吗？</strong>所有处理在本机完成，密钥落盘权限 0600，
+<p><strong>数据安全吗？</strong>本例的聊天导出在本机完成。Unix 上密钥文件权限为 0600，明文快照和导出文件也要妥善保管。显式抓取公众号正文或图片会联网。
 代码开源（<a href="https://github.com/liusheng22/wxkit">github.com/liusheng22/wxkit</a>），
 威胁模型见 SECURITY.md。</p>
 
