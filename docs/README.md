@@ -23,5 +23,5 @@
 
 [线上博客](https://liusheng22.github.io/wxkit/) · [仓库内的博客目录](index.html)
 
-- 中文教程：[导出聊天记录](blog/wechat-4x-export-chats.html)、[清理磁盘空间](blog/wechat-80gb-cleanup.html)、[接入 AI 助手](blog/agent-wechat-mcp.html)
+- 中文教程：[导出聊天记录](blog/wechat-4x-export-chats.html)、[清理磁盘空间](blog/wechat-80gb-cleanup.html)、[接入 AI 助手](blog/agent-wechat-mcp.html)、[V2 图片密钥](blog/v2-image-key-from-kvcomm.html)
 - 英文技术文章：[工具设计](blog/reverse-engineering-wechat-local-db.html)、[本地数据库格式](blog/wechat-4x-local-database-format.html)、[媒体映射](blog/mapping-media-files-to-chats.html)、[数据库密钥](blog/capturing-sqlcipher-keys.html)

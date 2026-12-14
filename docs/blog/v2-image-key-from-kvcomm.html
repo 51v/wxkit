@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>微信 4.x V2 图片密钥：从本机 kvcomm 离线算出来</title>
+<style>
+  :root{
+    --ink:#1a1d21; --paper:#fcfcf9; --muted:#6b7280; --rule:#d8d5cc; --accent:#0f62fe;
+    --code-bg:#f4f3ee; --hero:#e9e7df;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--paper);color:var(--ink);
+    font:17px/1.72 Georgia,"Times New Roman",serif;
+    -webkit-font-smoothing:antialiased}
+  .wrap{max-width:680px;margin:0 auto;padding:0 24px}
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .masthead{border-bottom:1px solid var(--rule);padding:18px 0;display:flex;
+    justify-content:space-between;align-items:baseline;
+    font:600 13px/1 -apple-system,"Segoe UI",sans-serif}
+  .masthead nav a{color:var(--muted);margin-left:18px}
+  header.article{padding:56px 0 8px}
+  .eyebrow{font:600 12px/1 -apple-system,"Segoe UI",sans-serif;letter-spacing:.14em;
+    text-transform:uppercase;color:var(--muted)}
+  h1{font-size:42px;line-height:1.15;margin:14px 0 12px;font-weight:700;
+    letter-spacing:-.01em}
+  .deck{font-size:20px;line-height:1.5;color:#3f444a;margin:0 0 18px}
+  .byline{font:400 13px/1.6 -apple-system,"Segoe UI",sans-serif;color:var(--muted);
+    border-top:1px solid var(--rule);padding-top:12px}
+  .hero{margin:28px 0 6px;background:var(--hero);
+    display:flex;align-items:flex-end;color:#3a3f45}
+  .hero pre{margin:0;padding:20px 22px;font:13px/1.5 "SF Mono",Menlo,monospace;
+    white-space:pre-wrap;overflow:hidden;width:100%}
+  .figcap{font:400 13px/1.5 -apple-system,"Segoe UI",sans-serif;color:var(--muted);
+    margin:8px 0 0}
+  main p{margin:22px 0}
+  h2{font:700 26px/1.25 -apple-system,"Segoe UI",sans-serif;letter-spacing:-.01em;
+    margin:44px 0 10px}
+  .pull{border-left:3px solid var(--accent);padding:6px 0 6px 22px;margin:34px 0}
+  .pull p{font-size:24px;line-height:1.4;margin:0;font-weight:700;color:var(--ink)}
+  figure{margin:30px 0}
+  figure pre{margin:0;background:var(--code-bg);border:1px solid var(--rule);
+    padding:16px 18px;font:13px/1.55 "SF Mono",Menlo,monospace;overflow-x:auto}
+  figcaption{font:400 13px/1.5 -apple-system,"Segoe UI",sans-serif;color:var(--muted);
+    margin:8px 0 0}
+  blockquote{margin:26px 0;padding:2px 22px;border-left:3px solid var(--rule);
+    color:#3f444a;font-style:italic}
+  ul,ol{padding-left:24px}li{margin:8px 0}
+  code{font:14px "SF Mono",Menlo,monospace;background:var(--code-bg);
+    padding:1px 5px;border-radius:3px}
+  pre code{background:none;padding:0}
+  table{border-collapse:collapse;width:100%;margin:24px 0;
+    font:14px/1.5 -apple-system,"Segoe UI",sans-serif}
+  th,td{border:1px solid var(--rule);padding:8px 10px;text-align:left;
+    vertical-align:top}
+  th{background:var(--code-bg);font-weight:600}
+  footer.author{margin-top:52px;border-top:1px solid var(--rule);padding-top:22px;
+    display:flex;gap:16px;align-items:flex-start}
+  .avatar{width:44px;height:44px;border-radius:50%;background:var(--ink);color:#fff;
+    display:flex;align-items:center;justify-content:center;
+    font:600 16px -apple-system,sans-serif;flex:none}
+  .related{margin-top:44px;border-top:1px solid var(--rule);padding-top:24px}
+  .related h3{font:600 13px/1 -apple-system,sans-serif;letter-spacing:.12em;
+    text-transform:uppercase;color:var(--muted)}
+  .cards{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+  .card{border:1px solid var(--rule);padding:12px;font:14px/1.5 -apple-system,sans-serif}
+  .card .thumb{height:64px;background:var(--hero);margin-bottom:10px}
+  .card b{display:block;margin-bottom:4px}
+  .card span{color:var(--muted);font-size:13px}
+  @media(max-width:640px){h1{font-size:32px}.cards{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<div class="masthead" data-od-id="masthead">
+  <div>LIU SHENG</div>
+  <nav><a href="https://github.com/liusheng22/wxkit">wxkit</a>
+  <a href="https://github.com/liusheng22/wxkit/blob/main/CHANGELOG.md">changelog</a>
+  <a href="https://github.com/liusheng22/wxkit/blob/main/SECURITY.md">security</a></nav>
+</div>
+
+<header class="article" data-od-id="headline">
+  <div class="eyebrow">技术笔记</div>
+  <h1>微信 4.x V2 图片密钥：从本机 kvcomm 离线算出来</h1>
+  <p class="deck">2025 年 8 月之后，微信的图片 .dat 换成了 AES-128-ECB 加 XOR 的混合格式。密钥不在文件里，也不在数据库口令里。0.9.0 找到了一条不碰微信进程的路径。</p>
+  <div class="byline">刘胜 · 傍晚写 Rust CLI 工具 · 2026年12月</div>
+</header>
+<div class="hero" data-od-id="hero">
+<pre>$ wxkit media key derive --json
+{"saved":true,"record_integrity_ok":true,"sample_verified":true}
+
+$ wxkit media decrypt --in img.dat --out img.jpg --json
+[{"format":"v2","image_type":"jpg","bytes":57695}]</pre>
+</div>
+<p class="figcap">0.09 秒派生并校验密钥，随后把一张真实 V2 图片解成有效 JPEG。</p>
+
+<main data-od-id="body">
+
+<p>微信的图片文件存在 <code>msg/attach/&lt;hash&gt;/&lt;年-月&gt;/Img/</code> 下，后缀是 <code>.dat</code>。
+老版本是单字节 XOR，后来是固定的 V1 格式，2025 年 8 月之后换成了 V2。
+V2 的文件头很好认：前 6 字节是 <code>07 08 56 32 08 07</code>，接着是 4 字节的 AES 段长度、
+4 字节的 XOR 段长度和 1 字节填充，然后才是密文。</p>
+
+<pre><code>[6B 签名] [4B aes_size] [4B xor_size] [1B padding]
+[按 16 字节对齐的 AES-128-ECB 密文] [未加密的中间段] [xor_size 字节的 XOR 尾段]</code></pre>
+
+<p>XOR 尾段的密钥可以从图片尾部推出来：JPEG 以 <code>FF D9</code> 结尾，最后两字节一异或就知道密钥。
+真正的麻烦是 AES 段的那把 16 字节密钥。</p>
+
+<h2>为什么不能从数据库口令推出来</h2>
+
+<p>我最开始的假设是：图片密钥和数据库密钥同源。于是拿本机已捕获的数据库口令试了一批常见的派生：
+MD5、SHA-256 截断、十六进制字符串本身、口令前 16 字节……全部对不上。
+又扫了账号目录下两万多个配置文件，把里面所有 16 位和 32 位的字母数字串当候选试了一遍，也是零命中。
+这说明这把钥匙和数据库口令没有可推导的关系，它只留在进程内存里。</p>
+
+<p>去进程内存里翻密钥当然可行，Windows 上的同类工具就是这么做的。但那意味着要 attach 微信进程，
+对普通用户来说既不好用，也有无法量化的账号风险。</p>
+
+<h2>kvcomm 里的 code</h2>
+
+<p>微信本机缓存目录里有一批 <code>key_&lt;数字&gt;_&lt;...&gt;.statistic</code> 文件。文件名里的那串数字就是候选 code。
+对每个 code 和账号 ID，wxkit 计算：</p>
+
+<pre><code>aes_key = md5(format!("{code}{wxid}")) 的前 16 个十六进制字符
+xor_key = code 的最低字节</code></pre>
+
+<p>注意这里不是「解出密钥」，而是「列出候选，再用真实数据验证」。
+一个账号可能有多个 code，文件名还可能带后缀，所以 wxkit 会把清理过的 ID 和完整 ID 都试一遍，
+按文件修改时间从新到旧排序。</p>
+
+<div class="pull"><p>密钥不是猜出来的：每一组候选都必须把一张真实的 V2 图片解成合法的图片结构，才算通过。</p></div>
+
+<h2>验证比推导更重要</h2>
+
+<p>候选只有通过完整解码才会被采用：AES 段逐块解密、去掉 PKCS#7 填充、核对图片魔数、
+再从尾部推出 XOR 密钥并核对图片结尾。JPEG、PNG、GIF、WebP、BMP、TIFF 都有各自的结构检查。
+任何一步失败，这组候选就直接丢弃。</p>
+
+<p>验证通过后，<code>media key derive</code> 才会把密钥按账号写入
+<code>&lt;data&gt;/accounts/&lt;wxid&gt;/image_key.json</code>（Unix 0600），
+并记录样本摘要和校验和。之后的独立解密、附件解密和聊天 HTML 导出都会自动复用这条记录。
+密钥猜错时命令报错，旧记录保持不变。</p>
+
+<figure><pre>$ wxkit media key derive --json     # 从 kvcomm 派生并验证
+$ wxkit media key status --json     # 查看本机记录
+$ wxkit media key set --sample img.dat --aes-key ...  # 手动指定并验证
+$ wxkit media key clear             # 清除本账号记录</pre>
+<figcaption>也可以手动提供密钥：16 字节 ASCII 或 32 位十六进制，推荐用 <code>WXKIT_IMAGE_AES_KEY</code> 环境变量。</figcaption></figure>
+
+<h2>边界</h2>
+
+<ul>
+<li>全程只读本地文件：不开微信进程，不发消息，不写微信数据目录。</li>
+<li>kvcomm 是本机缓存。换机器、换账号、或微信清掉这些记录后，需要重新派生或手动提供密钥。</li>
+<li>派生结果是候选加验证，不是数学上的唯一解。验证依赖真实 V2 样本，找不到样本时会要求用 <code>--sample</code> 指定。</li>
+<li>图片密钥和数据库密钥是两套东西，<code>keys sync</code> 不会顺带拿到它。</li>
+</ul>
+
+<p>同一版里还发了朋友圈读取、年度报告离线 HTML、撤回审计和 38 个 MCP 工具。
+完整变更见 <a href="https://github.com/liusheng22/wxkit/releases/tag/v0.9.0">v0.9.0 Release</a>。</p>
+
+</main>
+
+<div class="related" data-od-id="related">
+  <h3>相关</h3>
+  <div class="cards">
+    <a class="card" href="https://liusheng22.github.io/wxkit/blog/capturing-sqlcipher-keys.html">
+      <div class="thumb"></div><b>数据库密钥怎么抓</b>
+      <span>三平台路径、失败模式和校验。</span></a>
+    <a class="card" href="https://liusheng22.github.io/wxkit/blog/wechat-4x-local-database-format.html">
+      <div class="thumb"></div><b>4.x 数据库格式</b>
+      <span>页布局、WAL、分片、zstd、FTS。</span></a>
+    <a class="card" href="https://liusheng22.github.io/wxkit/blog/mapping-media-files-to-chats.html">
+      <div class="thumb"></div><b>媒体文件怎么归属到会话</b>
+      <span>没人写过的 protobuf 索引。</span></a>
+  </div>
+</div>
+<footer class="author" data-od-id="author">
+  <div class="avatar">LS</div>
+  <div><strong>Liu Sheng</strong><br>
+  Builds command-line tools in Rust in the evenings; maintains wxkit.</div>
+</footer>
+
+</div>
+</body>
+</html>
