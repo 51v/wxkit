@@ -6,6 +6,7 @@
 - [场景提示词手册](prompts.md)
 - [微信版本兼容性与操作风险](compatibility-and-risk.md)
 - [查看未读和免打扰状态](unread-scopes.md)
+- [常见问题与工具对比](faq.html) · [llms.txt](llms.txt)
 
 ## 技术参考
 
