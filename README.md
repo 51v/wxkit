@@ -273,6 +273,10 @@ CLI 和配套 Skill 的安装步骤见[安装](#安装)。接入后，可从[场
 | 参与贡献 | [CONTRIBUTING.md](CONTRIBUTING.md) |
 | 安全与隐私 | [SECURITY.md](SECURITY.md) |
 
+## 社区
+
+本项目认可 [LINUX DO](https://linux.do) 社区。
+
 ## License
 
 [MIT](LICENSE)
