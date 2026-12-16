@@ -10,6 +10,7 @@ Network downloads, webhooks, the HTTP service and reversible quarantine cleanup 
 [![CI](https://github.com/liusheng22/wxkit/actions/workflows/ci.yml/badge.svg)](https://github.com/liusheng22/wxkit/actions/workflows/ci.yml)
 [![Release](https://github.com/liusheng22/wxkit/actions/workflows/release.yml/badge.svg)](https://github.com/liusheng22/wxkit/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Glama MCP server](https://glama.ai/mcp/servers/liusheng22/wxkit/badges/score.svg)](https://glama.ai/mcp/servers/liusheng22/wxkit)
 
 简体中文 · **English**
 
@@ -231,6 +232,10 @@ The MCP server exposes 38 tools. Start with `status`. Every tool except `account
 The analysis and index tools include `stats_report`, `extras_money`, `extras_files`, `extras_mini`, `relations_awaiting`, `relations_bonds` and `index_status`. Corresponding HTTP GET paths are `/api/v1/report`, `/api/v1/extras/{money,files,mini}`, `/api/v1/relations/{awaiting,bonds}` and `/api/v1/index/status`. Reports return JSON only. Index management and cleanup execution are CLI-only.
 
 See [Installation](#installation) for the CLI and Skill. For ready-to-copy prompts in Chinese, see [docs/prompts.md](docs/prompts.md).
+
+## Glama MCP directory
+
+wxkit is listed in the [Glama MCP directory](https://glama.ai/mcp/servers/liusheng22/wxkit). Before installing, you can browse the server's MCP tools and quality score there, or test it online with [MCP Inspector](https://glama.ai/mcp/inspector).
 
 ## Documentation
 

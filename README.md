@@ -10,6 +10,7 @@
 [![CI](https://github.com/liusheng22/wxkit/actions/workflows/ci.yml/badge.svg)](https://github.com/liusheng22/wxkit/actions/workflows/ci.yml)
 [![Release](https://github.com/liusheng22/wxkit/actions/workflows/release.yml/badge.svg)](https://github.com/liusheng22/wxkit/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Glama MCP server](https://glama.ai/mcp/servers/liusheng22/wxkit/badges/score.svg)](https://glama.ai/mcp/servers/liusheng22/wxkit)
 
 [简体中文](README.md) · [English](README.en.md)
 
@@ -257,6 +258,10 @@ MCP 服务器启动后会在后台自动预热消息库的明文快照，预热�
 其中 `stats_report`、`extras_money`、`extras_files`、`extras_mini`、`relations_awaiting`、`relations_bonds` 和 `index_status` 对应 HTTP GET 路径 `/api/v1/report`、`/api/v1/extras/{money,files,mini}`、`/api/v1/relations/{awaiting,bonds}` 和 `/api/v1/index/status`。报告接口只返回 JSON，索引管理和清理执行仅在 CLI 提供。
 
 CLI 和配套 Skill 的安装步骤见[安装](#安装)。接入后，可从[场景提示词手册（docs/prompts.md）](docs/prompts.md)复制中文提示词给 Agent。
+
+## Glama MCP 目录
+
+wxkit 已收录在 [Glama MCP 目录](https://glama.ai/mcp/servers/liusheng22/wxkit)。安装前可以在该页面浏览服务器提供的 MCP 工具、查看质量评分，也可以用 [MCP Inspector](https://glama.ai/mcp/inspector) 在线测试。
 
 ## 文档
 
