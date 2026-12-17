@@ -129,8 +129,20 @@ jobs:
             wxkit-x86_64-windows.zip
           )
           sha256sum "${archives[@]}" > SHA256SUMS
-          cat > /tmp/release-notes.md <<'NOTES'
-          本版本发布 `wxkit` 三端单二进制 CLI：
+          # 开头先放本版更新内容（从 CHANGELOG 对应小节提取），用户不用点 Read more 就能看到改了什么。
+          VERSION="${TAG#v}"
+          awk -v ver="$VERSION" '
+            index($0, "## [" ver "]") == 1 { show = 1; next }
+            show && index($0, "## [") == 1 { exit }
+            show { print }
+          ' CHANGELOG.md > /tmp/release-notes.md
+          if [[ ! -s /tmp/release-notes.md ]]; then
+            echo "CHANGELOG.md 缺少 [${VERSION}] 小节" >&2
+            exit 1
+          fi
+          cat >> /tmp/release-notes.md <<'NOTES'
+
+          ## 下载
 
           - macOS (Apple Silicon): `wxkit-aarch64-apple-darwin.tar.gz`
           - macOS (Intel): `wxkit-x86_64-apple-darwin.tar.gz`
@@ -149,9 +161,9 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/liusheng22/wxkit/main/scripts/install-wxkit.cmd -o "%TEMP%\install-wxkit.cmd" && "%TEMP%\install-wxkit.cmd"
           ```
 
-          配套 Agent Skill（统一维护在 `liusheng22/skills`）：
+          为当前用户安装配套 Agent Skill（可选，需要 Node.js）
           ```bash
-          npx skills add liusheng22/skills --skill wxkit
+          npx skills add liusheng22/skills --skill wxkit -g
           ```
           NOTES
           if ! gh release view "$TAG" >/dev/null 2>&1; then

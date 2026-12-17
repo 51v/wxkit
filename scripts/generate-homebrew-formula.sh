@@ -9,7 +9,7 @@ VERSION_NO_V="${VERSION#v}"
 
 cat <<RUBY
 class Wxkit < Formula
-  desc "Cross-platform local read-only WeChat 4.x CLI (contacts, sessions, messages, emojis)"
+  desc "WeChat toolkit for AI agents and the command line"
   homepage "https://github.com/${REPO}"
   version "${VERSION_NO_V}"
   license "MIT"
