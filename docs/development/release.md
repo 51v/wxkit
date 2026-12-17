@@ -1,11 +1,13 @@
 # 发布流程
 
-面向维护者的操作手册。发布前提：`main` 分支三平台 CI 全绿。
+[文档目录](../README.md)
+
+发布前，确认 `main` 分支上的目标提交已通过 macOS、Windows 和 Linux 的 CI 检查。
 
 ## 1. 准备
 
 ```sh
-# 与 CI 对齐工具链，跑完整门禁
+# 使用与 CI 相同的工具链，检查格式、代码和测试
 rustup update stable
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
@@ -16,16 +18,16 @@ cargo test -- --ignored  # 需要允许回环监听
 ## 2. 版本号与变更记录
 
 1. `Cargo.toml` 升版本（新增能力升 minor，修复升 patch），`cargo build` 刷新 `Cargo.lock`。
-2. 将 `server.json` 的顶层 `version` 和 `packages[0].version` 同步为相同版本号，均不带 `v`。
-3. `CHANGELOG.md` 新增版本小节（Keep a Changelog 格式，日期为发布日）。
+2. 同步 `server.json` 的顶层 `version`、`packages[0].version` 和 `Dockerfile` 的 `WXKIT_VERSION`，均不带 `v`。
+3. 将 `CHANGELOG.md` 中本次发布的条目归入对应版本，日期为发布日。Release 自动提取该节。只保留有内容的分类，涉及兼容性变化、破坏性变更或升级操作时写明影响和处理方法。
 4. 检查 [skill 仓库](https://github.com/liusheng22/skills/tree/main/skills/wxkit) 的
-   `references/cli-reference.md` 是否与本次命令/JSON 契约一致（不一致先同步）。
+   `references/cli-reference.md` 是否与本次发布的命令、参数和 JSON 字段一致。
 
-## 3. 提交与打标
+## 3. 提交并创建版本标签
 
 ```sh
 git status --short --untracked-files=all
-git add Cargo.toml Cargo.lock server.json CHANGELOG.md
+git add Cargo.toml Cargo.lock server.json Dockerfile CHANGELOG.md
 # 逐项确认源码、资源、测试、文档和脚本，按实际路径 git add，尤其检查 ?? 新文件
 git status --short --untracked-files=all
 git diff --cached --check
@@ -33,7 +35,7 @@ git diff --cached
 # 确认暂存区内容完整且不含密钥、快照等本地数据后再提交
 git commit -m "chore(release): vX.Y.Z"
 git push origin main
-# 等 main 三平台 CI 全绿，确认 HEAD 对应通过的提交
+# 等三平台 CI 检查通过，并确认 HEAD 指向该提交
 git tag vX.Y.Z && git push origin vX.Y.Z
 ```
 
@@ -67,15 +69,15 @@ GitHub Release 公开后再做这两步。Registry 校验 Cargo 包归属时需�
 - [ ] 下载四个压缩包和清单，在同一目录运行 `shasum -a 256 -c SHA256SUMS`，安装后检查 `wxkit --version`
 - [ ] tap 仓库 formula 的 version/sha 与 Release 一致
 - [ ] 在临时目录设置 `INSTALL_DIR` 和 `WXKIT_VERSION=vX.Y.Z`，分别运行 `bash scripts/install-wxkit.sh` 和 `scripts\install-wxkit.cmd`。Windows 测试时设置 `WXKIT_NO_PATH_MODIFY=1`。确认篡改压缩包后安装失败，旧版仍可用。
-- [ ] 真实数据只读冒烟：`wxkit storage summary --media-only`
+- [ ] 使用已授权的本机数据验证只读查询，运行 `wxkit storage summary --media-only`
 - [ ] crates.io 页面显示新版本，`cargo install wxkit --version X.Y.Z` 可安装
-- [ ] MCP Registry 搜索返回新版本，且 `server.json` 的 38 个工具名与实际工具一致
+- [ ] MCP Registry 搜索返回新版本，且 `server.json` 的工具列表与 `tools/list` 一致
 
 ## 7. 常见问题
 
 | 现象 | 处置 |
 | --- | --- |
-| CI 的 clippy 报本地没有的 lint | `rustup update stable` 对齐后修复；windows-only 代码用 scratch crate 本地验证 |
+| CI 的 clippy 报本地没有的 lint | 运行 `rustup update stable` 后复查。仅在 Windows 上启用的代码需在对应平台验证 |
 | Homebrew 步骤被跳过 | 检查仓库 secrets `HOMEBREW_TAP_TOKEN` / `HOMEBREW_TAP_REPO` |
 | tap formula 与 release 不一致 | 核验已发布的 `SHA256SUMS`，用 `bash scripts/generate-homebrew-formula.sh vX.Y.Z <arm64_sha256> <x64_sha256>` 重新生成并更新 tap |
 | Registry 报 `Registry validation failed for package` | 检查 `README.en.md` 里 `mcp-name:` 必须是可见文本，不能是 HTML 注释；名称与 `server.json` 完全一致 |

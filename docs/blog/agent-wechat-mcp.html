@@ -84,33 +84,29 @@
 <header class="article" data-od-id="headline">
   <div class="eyebrow">实用教程</div>
   <h1>让 Claude / Codex 直接查你的微信数据</h1>
-  <p class="deck">wxkit 内置 MCP 服务器：对 Agent 说一句「我微信最近有什么新消息」，它自己调工具、读数据、给结论。默认在本机只读查询。MCP 客户端可能把结果发送给模型服务。</p>
+  <p class="deck">让 AI 助手从多个群里找出同一件事的讨论，列出结论并附上原话。下面以 Claude 和 Codex 为例，说明如何连接 wxkit、选择账号和检查查询范围。</p>
   <div class="byline">刘胜 · 傍晚写 Rust CLI 工具 · 2026年12月</div>
 </header>
 <div class="hero" data-od-id="hero">
 <pre>你：通过 wxkit 查一下，我最近 24 小时微信有什么新消息？
 
 codex
-  mcp: wxkit/new_messages (completed)
   mcp: wxkit/accounts (completed)
+  mcp: wxkit/status (completed)
+  mcp: wxkit/new_messages (completed)
 
   本机检测到 1 个微信账号。最近 24 小时汇总了 30 个会话、
   438 条新消息……</pre>
 </div>
-<p class="figcap">真实记录：codex 自己调用 wxkit 的 MCP 工具并汇总。</p>
+<p class="figcap">调用示例。Codex 用 wxkit 查询新消息，再把结果整理成简报。</p>
 
 <main data-od-id="body">
 
-<p>装好 wxkit 之后，你可以直接对 Claude、Codex、Cursor 说「看看我微信最近
-和谁聊得最多」「导出和张三的聊天记录」「微信占了 80GB，帮我看看哪些能清」
-——Agent 自己挑工具、填参数、读结果、写结论。这靠的是 MCP
-（Model Context Protocol）：Agent 客户端在你的电脑上拉起一个小服务，
-通过标准协议调用它暴露的工具。wxkit 内置了这个服务，
-不需要任何服务器，也不需要你学命令。</p>
+<p>wxkit 是为 AI Agent 打造的微信工具箱。安装命令行工具后，支持 MCP 的助手可以直接调用它查消息、看联系人和统计磁盘占用。想做每日简报、核对跨群讨论或生成年度报告，还可以安装<a href="https://github.com/liusheng22/skills/tree/main/skills/wxkit">配套 Skill</a>。</p>
 
-<h2>配置就一段</h2>
+<h2>连接本机的 wxkit</h2>
 
-<p>在客户端的 MCP 配置里加一条（Claude Desktop、Cursor、OpenCode 同理）：</p>
+<p>先按<a href="https://github.com/liusheng22/wxkit">项目首页</a>的说明安装。客户端需要能找到 <code>wxkit</code>。如果客户端使用 <code>mcpServers</code>，将下方的 wxkit 条目加入现有配置。</p>
 
 <figure><pre>{
   "mcpServers": {
@@ -118,18 +114,15 @@ codex
   }
 }</pre></figure>
 
-<p>多账号显式指定：<code>"args": ["mcp", "--wxid", "wxid_xxx"]</code>。
-安装用 <code>cargo install wxkit</code> 或
-<a href="https://github.com/liusheng22/wxkit/releases">Releases</a> 二进制，
-wxkit 也已登记在官方 MCP Registry（<code>io.github.liusheng22/wxkit</code>），
-部分客户端可以直接搜到。</p>
+<p>接入后，让助手用 <code>accounts</code> 列出账号。如果有多个，先选定一个，再用 <code>status</code> 检查数据库和密钥状态。要固定使用其中一个账号，可把参数改为 <code>"args": ["mcp", "--wxid", "账号目录名"]</code>。</p>
 
-<h2>Agent 可以使用 38 个工具</h2>
+<h2>Agent 可以调用哪些工具？</h2>
+<p>当前源码提供 39 个工具。不同版本的工具可能不同，实际可用的工具以客户端通过 <code>tools/list</code> 取得的列表为准。</p>
 
 <table>
 <tr><th>能力</th><th>工具</th></tr>
 <tr><td>账号 / 会话 / 未读</td><td>accounts · status · sessions_list · unread · new_messages</td></tr>
-<tr><td>消息</td><td>messages_list · messages_search · messages_context · messages_revoked · messages_export · messages_attachments</td></tr>
+<tr><td>聊天记录与读取状态</td><td>messages_status · messages_list · messages_search · messages_context · messages_revoked · messages_export · messages_attachments</td></tr>
 <tr><td>朋友圈</td><td>sns_list · sns_search · sns_notifications</td></tr>
 <tr><td>联系人</td><td>contacts_list · contacts_search · contacts_detail · contacts_members · contacts_announcements · contacts_labels</td></tr>
 <tr><td>收藏、公众号与语音</td><td>favorites_list · favorites_search · mp_list · mp_search · voice_status</td></tr>
@@ -140,24 +133,19 @@ wxkit 也已登记在官方 MCP Registry（<code>io.github.liusheng22/wxkit</cod
 <tr><td>清理</td><td>clean_plan（只读预览）</td></tr>
 </table>
 
-<p>每个工具都有明确的 JSON 输入输出契约，Agent 读起来比自己解析终端
-彩色文本可靠得多。</p>
+<p>比如你问“上周大家最后定了哪天交付？”助手可以先用 <code>messages_search</code> 跨群搜索，再用 <code>messages_context</code> 查看原话和后续更正。如果结果提示有消息库未读到，先查 <code>messages_status</code>，并明确回答覆盖了哪些群和日期。</p>
 
-<h2>哪些数据会写到本机</h2>
-<p><code>stats_report</code> 返回 JSON。要查看离线图表，可将 <code>wxkit report --year 2026 --tz +08:00 --json</code> 的输出交给 <a href="https://github.com/liusheng22/skills/tree/main/skills/wxkit/assets/templates">wxkit Skill 模板</a>生成 HTML 报告。用 <code>extras</code> 汇总红包时，缺少金额的消息会单列。<code>relations</code> 根据本机消息推测跟进情况，建议打开上下文复核。</p>
-<p>命令行还提供 <code>media decrypt</code> 图片解密、<code>sns</code> 朋友圈查询、<code>watch</code> 消息监听、<code>voice</code> 语音导出与转写、<code>serve</code> 本地 HTTP 接口。<code>messages export --format html</code> 可配合 <code>--with-media</code> 保存图片。HTML 仅支持全量导出，MD、JSONL 和 TXT 可用 <code>--incremental</code> 增量导出。</p>
-<div class="pull"><p>MCP 的清理功能只提供预览。消息导出会写到微信目录外，不覆盖已有目标。撤回查询在已有本地索引时自动增量同步并复用，无索引时默认直扫。索引管理使用命令行 <code>index build</code> 和 <code>index clear</code>。</p></div>
+<h2>哪些数据会写到本机？</h2>
+<p>查询不会修改微信原始记录。wxkit 在本机保存解密后的数据库副本，建立搜索索引也会写入本机。<code>messages_export</code> 只在微信数据目录外创建新文件。导出时需要附带图片、视频或语音，请使用<a href="wechat-4x-export-chats.html">命令行导出</a>。</p>
+<div class="pull"><p><code>clean_plan</code> 只列出清理建议。要移动或还原文件，需在命令行中操作。</p></div>
 
-<p>查询不写微信数据目录。通过 CLI 显式归档在线文章、拉取图片或视频时会联网。使用 MCP 前请核对客户端的模型服务和数据留存设置。威胁模型见
-<a href="https://github.com/liusheng22/wxkit/blob/main/SECURITY.md">SECURITY.md</a>。</p>
+<h2>哪些信息会离开电脑？</h2>
+<p>AI 客户端可能把工具返回的消息内容发给模型服务。使用前请核对客户端的数据留存设置。下载朋友圈媒体、抓取公众号正文和联网补齐表情也会产生网络请求。详见<a href="https://github.com/liusheng22/wxkit/blob/main/SECURITY.md">安全与隐私说明</a>。</p>
 
 <h2>两个实用细节</h2>
 
-<p><strong>第一次查询需要多久？</strong>服务器会在后台预热明文快照。撤回查询直扫耗时随数据量变化。经常查询时可先运行 <code>wxkit index build</code>，以后只同步变化的分片。</p>
-
-<p><strong>工具调用太慢会不会卡死？</strong>单次调用默认 900 秒超时，
-可用 <code>WXKIT_MCP_TIMEOUT_SECS</code> 调整；预热可用
-<code>WXKIT_MCP_WARMUP=0</code> 关闭。</p>
+<p><strong>第一次查询为什么比较慢？</strong>启动时，wxkit 会在后台准备本机数据库的明文副本。数据量越大，准备时间通常越长。设置 <code>WXKIT_MCP_WARMUP=0</code> 可关闭预加载。</p>
+<p><strong>工具调用多久会超时？</strong>单次调用默认最多等待 900 秒。可用 <code>WXKIT_MCP_TIMEOUT_SECS</code> 调整。</p>
 
 <p>想看底层怎么实现的，这几篇有完整记录：
 <a href="https://liusheng22.github.io/wxkit/blog/wechat-4x-local-database-format.html">数据库格式</a>、
@@ -170,7 +158,7 @@ wxkit 也已登记在官方 MCP Registry（<code>io.github.liusheng22/wxkit</cod
   <h3>相关</h3>
   <div class="cards">
     <a class="card" href="https://liusheng22.github.io/wxkit/blog/wechat-4x-export-chats.html">
-      <div class="thumb"></div><b>4.x 聊天记录导出</b>
+      <div class="thumb"></div><b>微信聊天记录导出</b>
       <span>不降级、不上传、一条命令。</span></a>
     <a class="card" href="https://liusheng22.github.io/wxkit/blog/wechat-80gb-cleanup.html">
       <div class="thumb"></div><b>微信占了 80GB 怎么清</b>
@@ -195,7 +183,7 @@ wxkit 也已登记在官方 MCP Registry（<code>io.github.liusheng22/wxkit</cod
     <a class="card" href="https://liusheng22.github.io/wxkit/blog/mapping-media-files-to-chats.html">
       <div class="thumb"></div><b>3. Mapping media files to chats</b>
       <span>The protobuf index nobody documented.</span></a>
-    <a class="card" href="https://github.com/liusheng22/wxkit/blob/main/docs/media-mapping.md">
+    <a class="card" href="https://github.com/liusheng22/wxkit/blob/main/docs/development/media-mapping.md">
       <div class="thumb"></div><b>Mapping doc</b>
       <span>Field-by-field notes with hit rates.</span></a>
   </div>

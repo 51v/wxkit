@@ -84,10 +84,7 @@
 <header class="article" data-od-id="headline">
   <div class="eyebrow">Lessons learned</div>
   <h1>Three ways to capture a SQLCipher key from WeChat, for your own data</h1>
-  <p class="deck">Every WeChat 4.x database has its own key, and the keys live
-  in the memory of the app, not on disk. Here is how my tool gets them on
-  macOS, Windows and Linux, what breaks on each platform, and the validation
-  step that keeps wrong candidates out of the key store.</p>
+  <p class="deck">Reading your own encrypted WeChat history requires valid database keys. This article describes how wxkit checks them and why access to a running client carries risks on macOS, Windows and Linux.</p>
   <div class="byline">Liu Sheng · writes CLI tools in Rust · December 2026</div>
 </header>
 
@@ -264,7 +261,7 @@ issues.</p>
     <a class="card" href="https://liusheng22.github.io/wxkit/blog/mapping-media-files-to-chats.html">
       <div class="thumb"></div><b>3. Mapping media files to chats</b>
       <span>The protobuf index nobody documented.</span></a>
-    <a class="card" href="https://github.com/liusheng22/wxkit/blob/main/docs/media-mapping.md">
+    <a class="card" href="https://github.com/liusheng22/wxkit/blob/main/docs/development/media-mapping.md">
       <div class="thumb"></div><b>Mapping doc</b>
       <span>Field-by-field notes with hit rates.</span></a>
   </div>

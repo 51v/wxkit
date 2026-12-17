@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>wxkit FAQ 与对比 — 微信 4.x 本地数据引擎</title>
+<title>wxkit 常见问题与工具对比</title>
 <meta name="description" content="wxkit 常见问题：支持哪些微信版本、会不会封号、清理是否可恢复、年度报告怎么生成，以及和 WeFlow、PyWxDump、chatlog 等工具的区别。">
 <style>
   :root { color-scheme: light dark; --fg:#1c1c1e; --muted:#5c6370; --bg:#fffdf8; --line:#e6dfd2; --accent:#8a4b16; }
@@ -28,68 +28,68 @@
 <nav class="meta"><a href="./">文档与博客首页</a><a href="https://github.com/liusheng22/wxkit">GitHub 仓库</a><a href="llms.txt">llms.txt</a></nav>
 
 <h1>wxkit 常见问题与工具对比</h1>
-<p class="lead">wxkit 是 MIT 协议的开源微信 4.x 桌面端本地数据引擎（Rust CLI + MCP 服务器），当前版本 v0.9.0。以下回答只描述项目已有证据和边界；未验证的内容会明确标注。</p>
+<p class="lead">了解 wxkit 能读取哪些本地数据、哪些操作会接触微信进程，以及如何恢复隔离的文件。</p>
 
 <h2 id="what">wxkit 是什么？</h2>
-<p>它把本机 <code>xwechat_files</code> 里微信 4.x 的数据变成可查询、可导出、可清理的内容：账号/会话/消息、联系人、收藏、公众号推送、朋友圈本地缓存、聊天导出、图片解密、语音导出、统计与年度报告、磁盘盘点，以及带还原功能的隔离清理。</p>
-<p>默认只读本机数据，不发消息、不上传聊天内容。联网下载媒体、Webhook 推送、HTTP 服务和清理都必须显式触发。它支持 macOS / Windows / Linux，不读微信 3.x，也不包含只存在于手机上的聊天记录。</p>
+<p>wxkit 是为 AI Agent 打造的微信工具箱。你可以让 AI 助手跨群搜索消息、整理未读简报或生成年度报告，也可以直接用命令行把聊天和图片存成离线网页，查看哪些群的文件最占空间。</p>
+<p>查询在本机完成，不会替你发微信消息。助手可能把查询结果发送给模型服务。下载媒体、推送消息到 Webhook、启动 HTTP 服务和移动文件都需要单独启用。</p>
 
-<h2 id="official-report">微信有官方年度报告吗？</h2>
-<p>截至 2026 年 12 月，微信没有面向电脑版聊天记录的官方个人年度报告功能。wxkit 的 <code>report</code> 只是对你自己本机记录的本地统计；配合 <a href="https://github.com/liusheng22/skills">wxkit Agent Skill</a> 的 5 套模板，可让 AI Agent 生成单文件、离线可打开的网页报告。它与腾讯官方无关，生成的 HTML 和导出文件是明文，分享前请先脱敏。</p>
+<h2 id="official-report">这是微信官方的年度报告吗？</h2>
+<p>wxkit 是独立开源项目。报告根据这台电脑能读取的聊天记录生成，手机上独有的消息不会计入。</p>
 
 <h2 id="versions">支持哪些微信版本和系统？</h2>
 <ul>
   <li><strong>macOS</strong>：已验证微信 4.1.9（build 268599）的离线查询、V2 图片密钥离线派生、朋友圈图片和 MP4 下载导出、聊天与语音导出、报表和 HTTP 查询；另有 4.x 实机账号盘点与媒体归因记录（未记录具体构建号）。部分媒体下载会失败，真实语音转写未验证。</li>
   <li><strong>Windows / Linux</strong>：已实现平台适配和同一套离线读取/盘点逻辑，但暂无可列出的具体客户端实测版本；进程权限、安装路径等会影响取钥。</li>
-  <li>只覆盖桌面微信 4.x。完整矩阵和每项限制见 <a href="https://github.com/liusheng22/wxkit/blob/main/docs/compatibility-and-risk.md">微信版本兼容性与操作风险</a>。</li>
+  <li>只覆盖桌面微信 4.x。完整矩阵和每项限制见 <a href="https://github.com/liusheng22/wxkit/blob/main/docs/guides/compatibility-and-risk.md">微信版本兼容性与操作风险</a>。</li>
 </ul>
 
 <h2 id="ban-risk">会不会封号？</h2>
-<p>微信的账号风控规则不公开，无法承诺零风险。日常离线查询、导出和盘点不登录、不注入、不发消息，只读源文件；唯一会接触微信进程的是取钥（macOS 用临时重签副本注入，Linux/Windows 扫描进程或临时实例），可能触发客户端安全检查。已有密钥或授权导入的密钥可以离线复用，避开进程交互。各操作的风险对照见<a href="https://github.com/liusheng22/wxkit/blob/main/docs/compatibility-and-risk.md">兼容性与风险说明</a>。</p>
+<p>微信的账号风控规则不公开，无法承诺零风险。已有可用密钥时，离线查询和导出不需要与微信进程交互。首次采集密钥可能接触微信进程或启动临时实例。操作前请查看<a href="https://github.com/liusheng22/wxkit/blob/main/docs/guides/compatibility-and-risk.md">各平台的风险说明</a>。</p>
 
 <h2 id="cleanup">清理会弄坏聊天记录吗？</h2>
-<p>默认只预览。执行 <code>clean</code> 时，文件被移动到微信数据目录之外的隔离区，并记录指纹清单；<code>clean restore --batch &lt;批次号&gt;</code> 可在回收前还原。候选只来自媒体和缓存目录，<code>db_storage/**</code>、<code>Backup/</code>、密钥和配置永远不会进入候选；硬链接共享文件默认跳过。执行清理时微信必须退出。<code>clean gc --force</code> 之后的隔离区不可恢复。</p>
-<pre><code>wxkit clean plan --kind cache,temp --details
-wxkit clean run --execute --yes
-wxkit clean restore --batch &lt;批次号&gt;</code></pre>
+<p>先运行下面的命令查看建议。它只列出缓存和临时文件，不会移动文件。</p>
+<pre><code>wxkit clean plan --kind cache,temp --details</code></pre>
+<p>确认范围并完全退出微信后，才可以将文件移入隔离区。聊天数据库、备份、密钥和配置不在清理范围内。移走媒体文件可能让微信暂时无法显示图片或播放视频。</p>
+<p>移入隔离区不会立即释放空间。可用 <code>clean restore</code> 还原，执行 <code>clean gc --force</code> 永久删除后无法恢复。详见<a href="blog/wechat-80gb-cleanup.html">查看占用、清理与还原</a>。</p>
 
 <h2 id="annual-report">怎么生成微信年度报告？</h2>
-<pre><code>wxkit report --year 2026 --tz +08:00 --json
-npx skills add liusheng22/skills --skill wxkit</code></pre>
-<p><code>report</code> 输出活跃天数、最长连续记录、夜间消息比例、高峰时段/星期、月/小时/星期/每日分布、表情排行、回复时长、热门会话等 JSON 字段，不写文件；不加 <code>--json</code> 时打印终端摘要。单聊用 <code>--chat "&lt;会话&gt;"</code>，任意区间用 <code>--since</code> / <code>--until</code>（与 <code>--year</code> 互斥）。<code>--tz</code> 同时决定日期边界和图表分桶；跨时区分享时固定它。读不到的分片会出现在 <code>skipped_shards</code> 里。</p>
-<p>Agent Skill 提供 <code>risograph-zine</code>、<code>editorial-gallery</code>、<code>dreamy-story</code>、<code>bold-wrapped</code>、<code>telemetry-dark</code> 五套模板；用 <code>WXKIT_TEMPLATE</code> 选择。生成的 HTML 完全离线，单文件，可一键脱敏和保存 PNG。</p>
+<p>装好 <a href="https://github.com/liusheng22/skills/tree/main/skills/wxkit">wxkit Skill</a> 后，可以直接说“把今年的聊天做成离线年报，告诉我最常联系的人和最活跃的月份。只用本机图片。”</p>
+<p>命令行的 <code>wxkit report</code> 负责统计。Skill 用这些数据生成网页，可选五种样式。默认会从微信官方图床补齐表情，要求只用本机图片时会跳过下载。</p>
+<p>网页上的隐私开关只会遮住画面，原文件仍有完整的统计和图片。分享前请检查准备发出的截图或海报。</p>
 
 <h2 id="mcp">给 AI 用的 MCP 和 Skill 是什么关系？</h2>
-<p>v0.9.0 的 <code>wxkit mcp</code> 通过 stdio 暴露 38 个 MCP 工具，只读查询和清理预览在协议层提供，真正执行清理只走 CLI。客户端配置：</p>
+<p>MCP 让助手直接使用 wxkit 的工具。比如，<code>messages_search</code> 可以找到提及交付日期的消息。Skill 则告诉助手如何核对前后对话、排除后来取消的日期，并附上最终决定的出处。</p>
+<p>如果客户端支持 <code>mcpServers</code>，可以使用以下配置。可用工具见<a href="https://github.com/liusheng22/wxkit/blob/main/docs/reference/commands.md#mcp-与-http">命令参考</a>。</p>
 <pre><code>{
   "mcpServers": {
     "wxkit": { "command": "wxkit", "args": ["mcp"] }
   }
 }</code></pre>
-<p>Skill 负责工作流（每日简报、跨群检索、报告、清理前确认等），MCP 负责工具调用，可同时启用：<code>npx skills add liusheng22/skills --skill wxkit</code>。注意：AI 客户端可能把工具返回的查询结果发送给所选模型服务；明文缓存、导出文件和密钥的保护见 <a href="https://github.com/liusheng22/wxkit/blob/main/SECURITY.md">安全与威胁模型</a>。</p>
+<p>为当前用户安装 Skill 可运行 <code>npx skills add liusheng22/skills --skill wxkit -g</code>。请先了解客户端会把哪些查询结果发送给模型服务。详见<a href="https://github.com/liusheng22/wxkit/blob/main/SECURITY.md">安全与隐私说明</a>。</p>
 
 <h2 id="compare">和其他工具怎么选？</h2>
-<p class="note">以下是基于各项目公开 README 和 2026-12-12 调研快照的定位对比，不是安全排名，也不评价谁更好；项目变化很快，请以各自仓库为准。</p>
+<p>下表根据 2026 年 12 月 12 日查阅的公开资料整理。各项目的更新和可用性请以对应仓库为准。</p>
 <table>
   <thead><tr><th>项目</th><th>更偏向</th><th>与 wxkit 的主要区别</th></tr></thead>
   <tbody>
-    <tr><td><a href="https://github.com/hicccc77/WeFlow">WeFlow</a></td><td>Windows 桌面 GUI，聊天记录导出与年度报告</td><td>wxkit 是跨平台 Rust CLI + MCP，默认只读并带隔离/还原式磁盘清理；WeFlow 面向图形界面操作。</td></tr>
-    <tr><td><a href="https://github.com/xaoyaoo/PyWxDump">PyWxDump</a></td><td>Python，微信 3.x 时代的导出工具</td><td>wxkit 只面向 4.x 桌面数据；若你还在 3.x 或需要 GUI，需另选工具。</td></tr>
-    <tr><td><a href="https://github.com/sjzar/chatlog">chatlog</a> / <a href="https://github.com/teest114514/chatlog_alpha">chatlog_alpha</a> / <a href="https://github.com/ai-daming/wxview">wxview</a></td><td>常驻服务 / 本地 HTTP API / 实时推送与控制台</td><td>wxkit 也有 <code>serve</code>、<code>watch</code> 和 Webhook，但更偏 CLI 与 Agent/MCP 工作流，不提供常驻 daemon 管理或 TUI；不写客户端。</td></tr>
-    <tr><td><a href="https://github.com/LC044/WeChatMsg">WeChatMsg（留痕）</a> / <a href="https://github.com/LifeArchiveProject/WeChatDataAnalysis">WeChatDataAnalysis</a> / <a href="https://github.com/ycccccccy/echotrace">echotrace</a></td><td>GUI 全量导出与可视化分析</td><td>wxkit 提供统计 JSON、年度报告 HTML 与 Agent Skill 模板，但没有内置完整 GUI；优势在单二进制 CLI、MCP 和可回滚清理。</td></tr>
+    <tr><td><a href="https://github.com/hicccc77/WeFlow">WeFlow</a></td><td>Windows 桌面 GUI，聊天记录导出与年度报告</td><td>wxkit 可在终端或通过 AI 助手使用，可按会话查看空间占用。</td></tr>
+    <tr><td><a href="https://github.com/xaoyaoo/PyWxDump">PyWxDump</a></td><td>Python，微信 3.x 时代的导出工具</td><td>wxkit 支持的桌面微信版本见<a href="#versions">兼容性说明</a>。</td></tr>
+    <tr><td><a href="https://github.com/sjzar/chatlog">chatlog</a> / <a href="https://github.com/teest114514/chatlog_alpha">chatlog_alpha</a> / <a href="https://github.com/ai-daming/wxview">wxview</a></td><td>常驻服务 / 本地 HTTP API / 实时推送与控制台</td><td>wxkit 可以按需启动本地 HTTP 服务或监听新消息，查询时无需一直运行后台服务。</td></tr>
+    <tr><td><a href="https://github.com/LC044/WeChatMsg">WeChatMsg（留痕）</a> / <a href="https://github.com/LifeArchiveProject/WeChatDataAnalysis">WeChatDataAnalysis</a> / <a href="https://github.com/ycccccccy/echotrace">echotrace</a></td><td>GUI 全量导出与可视化分析</td><td>wxkit 提供命令行和 MCP 工具，配套 Skill 可以生成离线网页报告。</td></tr>
     <tr><td><a href="https://github.com/mofan6/Moect">Moect</a></td><td>Windows GUI，多格式导出，ZIP/AES 加密归档</td><td>wxkit 不内置归档加密，导出为 Markdown/JSONL/TXT/HTML，需要加密时用本地打包工具处理。</td></tr>
-    <tr><td><a href="https://github.com/huiyadanli/RevokeMsgPatcher">RevokeMsgPatcher</a></td><td>修改微信 DLL/二进制以事前拦截撤回</td><td>wxkit 不修改客户端二进制，只读数据库，撤回仅做事后审计（已保存的撤回通知和前后文）。</td></tr>
+    <tr><td><a href="https://github.com/huiyadanli/RevokeMsgPatcher">RevokeMsgPatcher</a></td><td>修改微信 DLL/二进制以事前拦截撤回</td><td>wxkit 不修改客户端二进制，只读数据库，只能查看已保存的撤回通知和前后消息。</td></tr>
   </tbody>
 </table>
-<p>如果你想要的是“给 AI Agent 一个只读、可审计、带 MCP 和 Skill 的微信 4.x 本地数据工具，同时能把磁盘占用看清并安全清理”，wxkit 的定位就是这样。仓库：<a href="https://github.com/liusheng22/wxkit">https://github.com/liusheng22/wxkit</a>。</p>
+<p>参阅 <a href="https://github.com/liusheng22/wxkit">wxkit 项目首页</a>了解安装方式和 Agent 接入示例。</p>
 
 <h2 id="more">更多资料</h2>
 <ul>
-  <li><a href="https://github.com/liusheng22/wxkit/blob/main/docs/compatibility-and-risk.md">微信版本兼容性与操作风险</a></li>
-  <li><a href="blog/wechat-4x-local-database-format.html">微信 4.x 本地数据库格式解析（英文）</a> · <a href="blog/v2-image-key-from-kvcomm.html">V2 图片密钥从本机 kvcomm 派生（中文）</a></li>
+  <li><a href="https://github.com/liusheng22/wxkit/blob/main/docs/guides/compatibility-and-risk.md">微信版本兼容性与操作风险</a></li>
+  <li><a href="blog/wechat-4x-local-database-format.html">微信本地数据库格式解析（英文）</a> · <a href="blog/v2-image-key-from-kvcomm.html">V2 图片密钥从本机 kvcomm 派生（中文）</a></li>
   <li><a href="https://github.com/liusheng22/wxkit/blob/main/SECURITY.md">安全与威胁模型</a> · <a href="llms.txt">llms.txt</a></li>
 </ul>
 
-<footer><p class="meta">wxkit 是独立开源项目，与腾讯公司无关。页面信息对应 v0.9.0（2026-12）；如与仓库文档不一致，以仓库当前文档和实际命令输出为准。</p></footer>
+<footer><p class="meta">wxkit 是独立开源项目，与腾讯公司无关。请用 <code>wxkit --version</code> 确认已安装版本。</p></footer>
 </body>
 </html>

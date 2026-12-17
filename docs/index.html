@@ -1,45 +1,44 @@
-<!doctype html><meta charset="utf-8"><title>wxkit docs & blog</title><link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
+<!doctype html><meta charset="utf-8"><title>wxkit 文档与教程</title><link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="assets/favicon.ico">
+<link rel="apple-touch-icon" href="assets/icon.png">
 <body style="font:16px/1.6 Georgia,serif;max-width:680px;margin:40px auto;padding:0 24px">
-<h1>wxkit — docs & blog</h1>
-<h2>Blog series: WeChat's local data, read without WeChat</h2>
+<h1><img src="assets/logo.png" alt="wxkit" width="180" style="vertical-align:middle"> 文档与教程</h1>
+<p><strong>为 AI Agent 打造的微信工具箱</strong></p>
+<p><a href="https://github.com/liusheng22/wxkit">安装与使用</a> · <a href="https://github.com/liusheng22/wxkit/blob/main/docs/README.md">文档目录</a> · <a href="faq.html">常见问题</a> · <a href="llms.txt">Agent 索引</a> · <a href="https://t.me/wxkit_community">Telegram 交流群</a></p>
+<h2>接入 AI Agent</h2>
+<ul>
+<li><a href="https://github.com/liusheng22/wxkit/blob/main/README.md#安装与-agent-接入">安装并检查 wxkit</a> · 确认本机微信账号和数据库状态。</li>
+<li><a href="https://github.com/liusheng22/skills/tree/main/skills/wxkit">安装配套 Skill</a> · 让助手整理简报、核对跨群讨论或生成年报。</li>
+<li><a href="blog/agent-wechat-mcp.html">配置 MCP</a> · 让客户端直接调用本机查询工具。</li>
+</ul>
+<h2>功能指南</h2>
+<ul>
+<li><a href="https://github.com/liusheng22/wxkit/blob/main/docs/guides/prompts.md">场景提示词手册</a></li>
+<li><a href="https://github.com/liusheng22/wxkit/blob/main/docs/reference/commands.md#聊天导出与核验">聊天导出与核验</a> · <code>messages export</code></li>
+<li><a href="https://github.com/liusheng22/wxkit/blob/main/docs/reference/commands.md#图片与朋友圈">朋友圈画廊与图片解密</a> · <code>sns export</code> / <code>media decrypt</code></li>
+<li><a href="https://github.com/liusheng22/wxkit/blob/main/docs/reference/commands.md#统计与表情">聊天统计、文件与转账汇总、联系人互动</a> · <code>report</code> / <code>extras</code> / <code>relations</code></li>
+<li><a href="https://github.com/liusheng22/wxkit/blob/main/docs/development/architecture.md#业务查询与对外接口">本地监听与 HTTP 服务</a> · <code>watch</code> / <code>serve</code></li>
+<li><a href="https://github.com/liusheng22/wxkit/blob/main/docs/guides/compatibility-and-risk.md">微信版本兼容性与操作风险</a></li>
+<li><a href="https://github.com/liusheng22/wxkit/blob/main/docs/reference/unread-scopes.md">未读与免打扰统计</a></li>
+</ul>
+<h2>技术文章（英文）</h2>
 <ol>
-<li><a href="blog/reverse-engineering-wechat-local-db.html">Building the tool</a> — goal, constraints, five decisions with costs.</li>
-<li><a href="blog/wechat-4x-local-database-format.html">The format, explained</a> — page layout, WAL, sharding, zstd, FTS.</li>
-<li><a href="blog/mapping-media-files-to-chats.html">Mapping media files to chats</a> — the protobuf index, with hit rates.</li>
-<li><a href="blog/capturing-sqlcipher-keys.html">Capturing the keys</a> — three platform paths, failure modes, validation.</li>
+<li><a href="blog/reverse-engineering-wechat-local-db.html">Building the tool</a> · goal, constraints, five decisions with costs.</li>
+<li><a href="blog/wechat-4x-local-database-format.html">The format, explained</a> · page layout, WAL, sharding, zstd, FTS.</li>
+<li><a href="blog/mapping-media-files-to-chats.html">Mapping media files to chats</a> · the protobuf index, with hit rates.</li>
+<li><a href="blog/capturing-sqlcipher-keys.html">Capturing the keys</a> · three platform paths, failure modes, validation.</li>
 </ol>
 <h2>实用教程（中文）</h2>
 <ol>
-<li><a href="blog/wechat-4x-export-chats.html">微信 4.x 聊天记录导出</a> — 不降级、不上传、一条命令。</li>
-<li><a href="blog/wechat-80gb-cleanup.html">微信占了 80GB 怎么清</a> — 先预览，再隔离，回收前可还原。</li>
-<li><a href="blog/agent-wechat-mcp.html">让 Claude / Codex 直接查你的微信数据</a> — 内置 MCP 服务器。</li>
-<li><a href="blog/v2-image-key-from-kvcomm.html">V2 图片密钥从本机 kvcomm 算出来</a> — 候选加验证，不碰微信进程。</li>
+<li><a href="blog/wechat-4x-export-chats.html">微信聊天记录导出</a> · 在本机保存对话和媒体文件。</li>
+<li><a href="blog/wechat-80gb-cleanup.html">微信占了 80GB 怎么清</a> · 先预览，再隔离，回收前可还原。</li>
+<li><a href="blog/agent-wechat-mcp.html">让 Claude / Codex 直接查你的微信数据</a> · 内置 MCP 服务器。</li>
+<li><a href="blog/v2-image-key-from-kvcomm.html">从本机 kvcomm 获取 V2 图片密钥</a> · 如何验证密钥，无需访问微信进程。</li>
 </ol>
-<h2>Agent 接入（MCP + Skill）</h2>
-<p>推荐同时启用两者。MCP 提供 38 个工具，先查 <code>status</code>，多账号可用 <code>wxid</code> 切换。<a href="https://github.com/liusheng22/skills/tree/main/skills/wxkit">wxkit Agent Skill</a> 提供每日简报、跨群检索与分析、磁盘清理前确认和离线报告等工作流。</p>
-<p>安装 Skill</p>
-<pre style="white-space:pre-wrap"><code>npx skills add liusheng22/skills --skill wxkit</code></pre>
-<p>在客户端配置 <code>wxkit mcp</code></p>
-<pre style="white-space:pre-wrap"><code>{
-  "mcpServers": {
-    "wxkit": { "command": "wxkit", "args": ["mcp"] }
-  }
-}</code></pre>
-<h2>功能指南</h2>
+<h2>开发与维护</h2>
 <ul>
-<li><a href="https://github.com/liusheng22/wxkit/blob/main/docs/prompts.md">场景提示词手册</a></li>
-<li><a href="https://github.com/liusheng22/wxkit/blob/main/README.md#多会话检索与逐条核对">朋友圈画廊与图片解密</a> · <code>sns export</code> / <code>media decrypt</code></li>
-<li><a href="https://github.com/liusheng22/wxkit/blob/main/README.md#离线分析与增量查询">统计报表、专项汇总与关系分析</a> · <code>report</code> / <code>extras</code> / <code>relations</code></li>
-<li><a href="https://github.com/liusheng22/wxkit/blob/main/docs/architecture.md#业务查询与对外接口">本地监听与 HTTP 服务</a> · <code>watch</code> / <code>serve</code></li>
-<li><a href="https://github.com/liusheng22/wxkit/blob/main/docs/compatibility-and-risk.md">微信版本兼容性与操作风险</a></li>
-<li><a href="faq.html">常见问题与工具对比</a> · <a href="llms.txt">llms.txt</a></li>
+<li><a href="https://github.com/liusheng22/wxkit/blob/main/docs/development/architecture.md">架构与数据格式</a> · <a href="https://github.com/liusheng22/wxkit/blob/main/docs/development/media-mapping.md">媒体资源映射</a></li>
+<li><a href="https://github.com/liusheng22/wxkit/blob/main/CONTRIBUTING.md">参与贡献</a> · <a href="https://github.com/liusheng22/wxkit/blob/main/SECURITY.md">安全策略</a> · <a href="https://github.com/liusheng22/wxkit/blob/main/docs/development/release.md">发布流程</a></li>
 </ul>
-<h2>Reference</h2>
-<p><a href="https://github.com/liusheng22/wxkit">Repository</a> ·
-<a href="https://github.com/liusheng22/wxkit/blob/main/docs/media-mapping.md">Media resource mapping</a> ·
-<a href="https://github.com/liusheng22/wxkit/blob/main/docs/architecture.md">Architecture</a> ·
-<a href="https://github.com/liusheng22/wxkit/blob/main/docs/unread-scopes.md">Unread & mute scopes</a> ·
-<a href="https://github.com/liusheng22/wxkit/blob/main/SECURITY.md">Threat model</a> ·
-<a href="faq.html">FAQ</a> ·
-<a href="llms.txt">llms.txt</a></p>
 </body>

@@ -1,7 +1,9 @@
 # 架构与数据格式
 
+[文档目录](../README.md)
+
 面向贡献者的技术文档：模块职责、数据流、持久化格式与安全边界。
-命令用法见 [skill 仓库的命令参考](https://github.com/liusheng22/skills/tree/main/skills/wxkit)。
+命令用法见[命令示例与结果解读](../reference/commands.md)。
 
 ## 模块图
 
@@ -28,6 +30,7 @@ src/
 │  ├─ sns.rs            # 朋友圈动态、互动与画廊导出
 │  ├─ sns_media.rs      # 微信 CDN 下载、实况视频与媒体解密
 │  ├─ export_html.rs    # 聊天导出、媒体资源和增量检查点
+│  ├─ export_commit.rs  # 聊天导出的目标锁、批次追加与异常恢复
 │  ├─ chat_style.html   # 聊天 HTML 内嵌样式与检索脚本
 │  ├─ state.rs          # 私有状态文件、加锁和原子写入
 │  ├─ watch.rs          # 本地消息轮询、事件与进度
@@ -75,13 +78,19 @@ src/
 
 消息搜索的游标绑定账号、筛选条件、上页边界和分片可用情况。分页时筛选先于限额，跨分片的服务器消息副本参与去重。分片可用情况改变后需从第一页查询。缺少联系人映射的会话可用查询返回的表标识定位消息。
 
+### 聊天导出恢复
+
+`--resume` 以 8,192 条为一批。首批用同目录临时文件替换输出，后续批次只写增量。每个目标有独立的写锁，`export-writes` 记录本次创建的临时文件名。进程退出后再次导出同一路径时，程序只回收登记的临时文件。
+
+追加中断时，程序先计算已有内容与未写完部分拼接后的 SHA-256。结果与待提交摘要一致才补齐文件，并核对最终摘要。检查点绑定账号、源目录、会话、目标路径、格式、时间窗、时区、原文和媒体选项。旧检查点在首次成功续写后补齐缺失的时区字段。
+
 ### 业务查询与对外接口
 
 缓存目录只读或创建锁遭拒时，`cache::snapshot` 检查普通文件与 `.meta.json` 中的大小和戳，校验加密库密钥并复读源库及 WAL 戳。无最新快照和密钥失效分别报错。数据库连接仅允许只读查询。
 
 `sns media` 和 `sns export --media`（HTML、Markdown、JSONL） 通过 `sns_media.rs` 请求白名单 CDN，按需解密。允许 `mmsns.hk.wechat.com`、`mmsns.c2c.wechat.com`、`snsvideo.c2c.wechat.com` 及 `qpic.cn`、`video.qq.com`、`tc.qq.com`、`qlogo.cn` 的子域。请求统一使用 HTTPS，不跟随重定向。LivePhoto 的实况视频单独保存并标记 `live_video`。跳过外链时逐项标记 `skipped_external`，导出回执用 `media_skipped_external` 汇总，不计入 `media_failed`。导出按内容摘要命名，以相对路径引用同名媒体目录，并返回逐项回执。空列表诊断包含库修改时间、总数和最新发布时间。
 
-`media decrypt` 离线处理 XOR、V1、V2 图片，`sns` 读取朋友圈快照。`messages export --format html` 把消息文本转义后输出，`--with-media` 只供 HTML 和 Markdown 另存图片。HTML 仅支持全量导出。`messages export --no-overwrite` 在目标已存在时拒绝写入，MCP `messages_export` 强制开启该选项。MD、JSONL 和 TXT 的增量检查点绑定数据源、会话、格式、输出路径、时间窗（`--since`、`--until`）、字节数和 SHA-256。时间窗变化时需改用新输出和检查点，或用 `--reset-checkpoint` 重建。`watch` 和增量导出按会话、分片记录 `local_id`，每个会话保留最近 256 个非零服务器编号去重。`watch` 新增会话时建立基线，已保存进度时更改 `--since` 需换用新 `--state`。`voice` 读取本地语音并可调用本地转写后端。 微信 SILK v3 使用 `silk_v3_decoder` 或 `--decoder-cmd`，缺少解码器时给出安装提示。WAV 直通，AMR、MP3、Ogg 可调用 ffmpeg。
+`media decrypt` 离线处理 XOR、V1、V2 图片，`sns` 读取朋友圈快照。`messages export --format html` 把消息文本转义后输出，`--with-media` 支持 HTML、Markdown 和 JSONL，可另存图片、视频与语音。HTML 仅支持全量导出。`messages export --no-overwrite` 在目标已存在时拒绝写入，MCP `messages_export` 强制开启该选项。MD、JSONL 和 TXT 的增量检查点绑定数据源、会话、格式、输出路径、时间窗（`--since`、`--until`）、字节数和 SHA-256。时间窗变化时需改用新输出和检查点，或用 `--reset-checkpoint` 重建。增量导出对整个时间窗按非零服务器 ID 或零 ID 所在分片及本地编号核对，补录追加到末尾。`watch` 按会话、分片记录 `local_id`，每个会话保留最近 256 个非零服务器编号去重。`watch` 新增会话时建立基线，已保存进度时更改 `--since` 需换用新 `--state`。`voice` 读取本地语音并可调用本地转写后端。 微信 SILK v3 使用 `silk_v3_decoder` 或 `--decoder-cmd`，缺少解码器时给出安装提示。WAV 直通，AMR、MP3、Ogg 可调用 ffmpeg。
 
 图片读取先检查文件元数据，再限量读取，单张最多 256 MiB。目录解密分文件暂存，检查整批目标冲突后才发布。`media key set` 用本地 V2 样本验证解密结果，再通过 `State` 的账号锁和私有原子写入保存 `<data>/accounts/<wxid>/image_key.json`。记录含密钥、样本 SHA-256、更新时间和完整性摘要。解密按 `--aes-key`、`WXKIT_IMAGE_AES_KEY`、账号记录、本机 `kvcomm` 离线派生候选的顺序取值。自动派生仅在内存中校验，`media key derive` 则复用样本校验和原子保存流程。JPEG 允许结束标记后的附加数据。`status` 检查记录摘要，`clear` 仅删除密钥记录。
 
@@ -89,15 +98,15 @@ src/
 
 `watch` 先输出再提交进度，按至少一次语义处理重复事件。仅显式传 `--webhook` 时向指定地址 POST，失败退避重试，最多投递 3 次，仍失败则安全中止，检查点仅记录已成功投递的消息。
 
-推荐搭配 MCP 与 [wxkit Agent Skill](https://github.com/liusheng22/skills/tree/main/skills/wxkit)。MCP 免 shell 只读快查，`initialize.instructions` 提示缓存范围、CLI 专属操作和 Skill 安装命令。Skill 编排 CLI 命令，支持生成每日简报、跨群检索与分析、在清理磁盘前确认清理范围，以及生成离线报告。
+MCP 让 Agent 直接查询本机数据、导出聊天记录和预览清理计划。`initialize.instructions` 说明数据范围、哪些操作需要 CLI 以及如何安装 [wxkit Agent Skill](https://github.com/liusheng22/skills/tree/main/skills/wxkit)。Skill 根据任务选择工具、核对结果，再整理成简报、报告或待办清单。
 
 `report` 默认打印终端摘要，`--json`、MCP 和 HTTP 返回统计对象。`top_emojis` 只统计 `text` 消息中方括号标签的出现次数，合并分片后排序。标签内限 1 至 6 个字符，排除空白、正斜杠和反斜杠。去掉前导空白后以 `<` 开头且含 `>` 的消息整段跳过，其余消息逐行跳过同时含 `<` 和 `>` 的行。`peak_hour`、`peak_weekday`、`peak_month` 复用已有分桶，并列取最早，无消息时为 `null`。`send_ratio` 为发出数除以总数，空区间为 0。
 
-`mcp.rs` 的 `initialize` 返回服务端支持的 `2024-11-05`，客户端请求其他版本时也返回该版本。MCP 暴露 38 个工具，按 schema 和 CLI 解析器验证参数。位置参数在所有选项与 `--` 之后。JSON-RPC 解析、方法、参数、内部错误分别以顶层 `error` 返回 -32700、-32601、-32602、-32603。工具执行失败通过 MCP `isError` 报告。`serve` 通过 `http_api.rs` 的 GET 白名单复用 CLI，在 `/api/v1/events` 输出 SSE。参数解析或业务参数校验失败返回 HTTP `400`。找不到会话或联系人返回 404，内部错误返回 500，错误包含 `error.code/message/hint`。开流后轮询失败则发送 `event: error`（包含结构化错误）并关闭连接。普通查询和 SSE 上限分别为 24 和 8，请求头总时限 5 秒。HTTP `offset` 不得超过 10,000，清理预览的候选和跳过明细合计最多 1,000 条，`details_truncated` 表示是否截断。以下路径相对于 `/api/v1`，多个会话通过 HTTP 重复传 `chat`，MCP 用 `chats` 数组。
+`mcp.rs` 的 `initialize` 返回服务端支持的 `2024-11-05`，客户端请求其他版本时也返回该版本。MCP 提供 39 个工具，按 schema 和 CLI 解析器验证参数。位置参数在所有选项与 `--` 之后。JSON-RPC 解析、方法、参数、内部错误分别以顶层 `error` 返回 -32700、-32601、-32602、-32603。工具执行失败通过 MCP `isError` 报告。`serve` 通过 `http_api.rs` 的 GET 白名单复用 CLI，在 `/api/v1/events` 输出 SSE。参数解析或业务参数校验失败返回 HTTP `400`。找不到会话或联系人返回 404，内部错误返回 500，错误包含 `error.code/message/hint`。开流后轮询失败则发送 `event: error`（包含结构化错误）并关闭连接。普通查询和 SSE 上限分别为 24 和 8，请求头总时限 5 秒。HTTP `offset` 不得超过 10,000，清理预览的候选和跳过明细合计最多 1,000 条，`details_truncated` 表示是否截断。以下路径相对于 `/api/v1`，多个会话通过 HTTP 重复传 `chat`，MCP 用 `chats` 数组。
 
 MCP 的 4 个工作线程共享 32 个排队位置，按请求 ID 取消子进程，响应按整帧锁定写入。成功时警告追加到对象的 `warnings` 或独立文本块。除 `accounts` 外均接受 `wxid`。完整工具清单如下。
 
-`accounts`、`clean_plan`、`contacts_announcements`、`contacts_detail`、`contacts_labels`、`contacts_list`、`contacts_members`、`contacts_search`、`extras_files`、`extras_mini`、`extras_money`、`favorites_list`、`favorites_search`、`index_status`、`messages_attachments`、`messages_context`、`messages_export`、`messages_list`、`messages_revoked`、`messages_search`、`mp_list`、`mp_search`、`new_messages`、`relations_awaiting`、`relations_bonds`、`sessions_list`、`sns_list`、`sns_notifications`、`sns_search`、`stats`、`stats_report`、`status`、`storage_chats`、`storage_diff`、`storage_files`、`storage_summary`、`unread`、`voice_status`。
+`accounts`、`clean_plan`、`contacts_announcements`、`contacts_detail`、`contacts_labels`、`contacts_list`、`contacts_members`、`contacts_search`、`extras_files`、`extras_mini`、`extras_money`、`favorites_list`、`favorites_search`、`index_status`、`messages_attachments`、`messages_context`、`messages_export`、`messages_list`、`messages_revoked`、`messages_search`、`messages_status`、`mp_list`、`mp_search`、`new_messages`、`relations_awaiting`、`relations_bonds`、`sessions_list`、`sns_list`、`sns_notifications`、`sns_search`、`stats`、`stats_report`、`status`、`storage_chats`、`storage_diff`、`storage_files`、`storage_summary`、`unread`、`voice_status`。
 
 | CLI | MCP | GET |
 | --- | --- | --- |
@@ -149,7 +158,7 @@ walk+classify+归因 --> select(选择器/守卫) --> [plan --save] --> apply复
     --> restore(移回) / gc --force(物理删除) / resume(续跑)
 ```
 
-安全边界（详见 [SECURITY.md](../SECURITY.md)）：
+安全边界（详见 [SECURITY.md](../../SECURITY.md)）：
 
 - 候选白名单前缀：`msg/attach|video|file|migrate`、`cache`、`temp`、`business`；
   `db_storage/**`、`Backup/**`、config/MMKV/密钥永不在候选。

@@ -5,14 +5,13 @@ body:
   - type: markdown
     attributes:
       value: |
-        感谢反馈。**请勿在 issue 中粘贴明文密钥**（wxkit 本身不会输出密钥），
-        也注意脱敏聊天内容与账号信息。
+        公开提交前请移除账号、联系人、聊天内容、密钥、访问令牌、带参数的链接和本机路径。
+        请勿上传数据库、原始日志或完整的 JSON 输出。安全问题请按 SECURITY.md 私下报告。
   - type: input
     id: version
     attributes:
       label: wxkit 版本
-      description: `wxkit --version` 的输出
-      placeholder: "wxkit 0.4.0"
+      description: 请填写运行 `wxkit --version` 后显示的版本号
     validations:
       required: true
   - type: dropdown
@@ -37,10 +36,10 @@ body:
     id: command
     attributes:
       label: 执行的命令
-      description: 完整命令与完整输出（可用 --json；注意脱敏）
+      description: 请保留命令和参数名，用示例值替换私人信息。只附与问题有关的错误提示。
       placeholder: |
         wxkit clean plan --json
-        <输出>
+        <已移除个人信息的错误提示>
     validations:
       required: true
   - type: textarea
@@ -53,4 +52,4 @@ body:
     id: context
     attributes:
       label: 其他信息
-      description: 日志文件（key-sync.log 等）、数据目录结构、首次/复现等
+      description: 出现问题的频率、复现步骤，以及是否使用了多个账号。
