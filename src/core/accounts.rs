@@ -131,9 +131,6 @@ impl Account {
                     continue;
                 }
                 let meta = entry.metadata()?;
-                if meta.len() < 4096 {
-                    continue;
-                }
                 let rel_path = path
                     .strip_prefix(&self.storage)?
                     .iter()
@@ -149,8 +146,15 @@ impl Account {
                     Some("sns") => "sns",
                     _ => "other",
                 };
+                // 数字消息分片即使只剩半页也必须参与覆盖统计，避免覆盖完整备份。
+                let short = meta.len() < 4096;
+                if short && !(category == "message" && Scope::Chat.includes(&rel_path)) {
+                    continue;
+                }
                 let mut header = [0; 16];
-                File::open(&path)?.read_exact(&mut header)?;
+                if !short {
+                    File::open(&path)?.read_exact(&mut header)?;
+                }
                 let wal = wal_metadata(&path)?;
                 let is_plaintext = &header == HEADER;
                 databases.push(Db {
@@ -162,7 +166,7 @@ impl Account {
                     wal_size_bytes: wal.as_ref().map(Metadata::len),
                     wal_mtime_secs: wal.as_ref().map(mtime_secs).transpose()?,
                     is_plaintext,
-                    salt_hex: (!is_plaintext).then(|| hex::encode(header)),
+                    salt_hex: (!short && !is_plaintext).then(|| hex::encode(header)),
                 });
             }
         }

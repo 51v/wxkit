@@ -27,7 +27,10 @@ use std::{
 };
 
 #[derive(Parser)]
-#[command(version, about = "微信多账号数据库离线工具")]
+#[command(
+    version,
+    about = "为 AI Agent 打造的微信工具箱。可在本机搜索和导出聊天记录、提取媒体、统计聊天活动和管理磁盘空间。"
+)]
 pub struct Cli {
     #[arg(skip)]
     response: Option<std::cell::OnceCell<Vec<u8>>>,
@@ -868,6 +871,15 @@ enum Media {
 
 #[derive(Subcommand)]
 enum Messages {
+    /// 检查消息分片首页。指定会话或 --deep 时读取快照并统计消息
+    Status {
+        /// 会话名称或微信 ID，自动启用深查
+        #[arg(long)]
+        chat: Option<String>,
+        /// 读取所有消息分片并检查消息表
+        #[arg(long)]
+        deep: bool,
+    },
     /// 按时间列出指定会话的消息
     List {
         /// 展开全部转发子消息（默认预览前三条）
@@ -1324,7 +1336,10 @@ impl Cli {
         let mut accounts = accounts::discover(&root)?;
         if let Some(wxid) = &self.wxid {
             accounts.retain(|a| &a.wxid == wxid);
-            ensure!(!accounts.is_empty(), "指定账号不存在");
+            ensure!(
+                !accounts.is_empty(),
+                "指定账号不存在，请用 wxkit accounts 查看可选账号，再传 --wxid"
+            );
         }
         if matches!(self.command, Command::Accounts) {
             let mut rows = Vec::new();
@@ -1339,9 +1354,26 @@ impl Cli {
                 for db in &dbs {
                     *counts.get_mut(db.category).unwrap() += 1;
                 }
-                rows.push(json!({"wxid":account.wxid, "total":dbs.len(), "categories":counts}));
+                let shards = message_shard_count(&dbs);
+                let latest = dbs
+                    .iter()
+                    .map(|db| db.mtime_secs.max(db.wal_mtime_secs.unwrap_or_default()))
+                    .max();
+                rows.push(
+                    json!({"wxid":account.wxid, "total":dbs.len(), "categories":counts,
+                    "message_shards":shards,"last_db_change":latest}),
+                );
             }
-            return self.print(&rows, &["wxid", "total", "categories"]);
+            return self.print(
+                &rows,
+                &[
+                    "wxid",
+                    "total",
+                    "message_shards",
+                    "last_db_change",
+                    "categories",
+                ],
+            );
         }
         ensure!(!accounts.is_empty(), "未找到包含 db_storage 的账号");
         let index = if accounts.len() == 1 {
@@ -1352,11 +1384,22 @@ impl Cli {
                     && !self.json
                     && io::stdin().is_terminal()
                     && io::stderr().is_terminal(),
-                "有多个账号，请使用 --wxid 指定账号"
+                "有多个账号，请先运行 wxkit accounts 查看账号和消息分片数，再用 --wxid 指定账号"
             );
+            let choices = accounts
+                .iter()
+                .map(|account| match account.scan() {
+                    Ok(dbs) => format!(
+                        "{}（{} 个消息分片）",
+                        account.wxid,
+                        message_shard_count(&dbs)
+                    ),
+                    Err(_) => format!("{}（无法扫描数据库）", account.wxid),
+                })
+                .collect::<Vec<_>>();
             dialoguer::Select::new()
                 .with_prompt("选择账号")
-                .items(&accounts.iter().map(|a| &a.wxid).collect::<Vec<_>>())
+                .items(&choices)
                 .default(0)
                 .interact()?
         };
@@ -2140,7 +2183,11 @@ impl Cli {
         data: &Path,
         cmd: &Messages,
     ) -> Result<()> {
-        let book = contact_book_or_empty(dbs);
+        let book = if matches!(cmd, Messages::Status { chat: None, .. }) {
+            ContactBook::default()
+        } else {
+            contact_book_or_empty(dbs)
+        };
         let expand = matches!(
             cmd,
             Messages::List {
@@ -2152,6 +2199,13 @@ impl Cli {
             }
         );
         let (chat, range, limit, offset, desc, kinds) = match cmd {
+            Messages::Status { chat, deep } => {
+                let username = match chat.as_deref().map(str::trim) {
+                    Some(s) => Some(book.resolve_chat(s)?.map_or(s, |c| c.username.as_str())),
+                    None => None,
+                };
+                return self.print_object(&message::status(dbs, &book, username, *deep));
+            }
             Messages::List {
                 expand_forwarded: _,
                 chat,
@@ -2316,7 +2370,7 @@ impl Cli {
                     .sum();
                 if self.json && (*with_meta || !skipped_shards.is_empty()) {
                     return self
-                        .print_object(&json!({"notices":notices,"decode_error_count":errors,"skipped_shards":skipped_shards,"tz":message::timezone(range.tz.as_deref())?,"since":since,"until":until}));
+                        .print_object(&json!({"notices":notices,"decode_error_count":errors,"skipped_shards":skipped_shards.skipped_shards,"shard_errors":skipped_shards.shard_errors,"tz":message::timezone(range.tz.as_deref())?,"since":since,"until":until}));
                 }
                 let mut rows = Vec::new();
                 for notice in notices {
@@ -2372,7 +2426,8 @@ impl Cli {
                 let mut output = json!({
                     "message": result.anchor,
                     "attachment": attachment,
-                    "skipped_shards": result.skipped_shards,
+                    "skipped_shards": result.coverage.skipped_shards,
+                    "shard_errors": result.coverage.shard_errors,
                 });
                 if let (Some(file), Some(out)) = (file, out) {
                     let report = attachment.as_ref().context("未找到指定消息")?;
@@ -2422,7 +2477,6 @@ impl Cli {
             range.until.as_deref(),
             range.tz.as_deref(),
         )?;
-        let book = contact_book_or_empty(dbs);
         let username = resolve_chat_username(dbs, &book, chat)?;
         let query = message::Query {
             server_ids: None,
@@ -2472,17 +2526,34 @@ impl Cli {
             if self.json && (options.incremental || options.with_media || format == "html") {
                 return self.print_object(&receipt);
             }
+            if !self.json {
+                if let Some(n) = receipt["decode_error_total"].as_u64().filter(|&n| n > 0) {
+                    eprintln!("警告：导出文件中有 {n} 条消息正文解码异常");
+                } else if receipt["decode_error_total"].is_null() {
+                    eprintln!(
+                        "旧检查点缺少正文解码记录，本次新增异常 {} 条，历史总数未知",
+                        receipt["decode_error_count"]
+                    );
+                }
+            }
             return self.print(
                 &[receipt],
                 &[
                     "out",
                     "count",
+                    "truncated",
+                    "messages_complete",
+                    "decode_error_count",
+                    "decode_error_total",
                     "skipped_shards",
                     "media_exported",
                     "media_missing_file",
                     "media_missing_key",
                     "media_db_unavailable",
                     "media_decode_errors",
+                    "media_retried",
+                    "media_recovered",
+                    "media_still_missing",
                 ],
             );
         }
@@ -3795,6 +3866,12 @@ fn capped_option(flag: &str, limit: usize, max: usize) -> usize {
         eprintln!("{flag} {limit} 超过上限，本次最多返回 {max} 条");
     }
     limit.min(max)
+}
+
+fn message_shard_count(dbs: &[Db]) -> usize {
+    dbs.iter()
+        .filter(|db| db.category == "message" && Scope::Chat.includes(&db.rel_path))
+        .count()
 }
 
 fn key_state(sources: &Databases<'_>, missing: usize) -> Result<(&'static str, &'static str)> {

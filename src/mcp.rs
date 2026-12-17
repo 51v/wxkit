@@ -168,10 +168,10 @@ fn initialize() -> Value {
     json!({
         "protocolVersion": PROTOCOL_VERSION,
         "instructions": concat!(
-            "wxkit 提供 38 个本地工具。先查 status 核对数据库和密钥覆盖，多账号用 accounts 选择并传 wxid。日期默认本机时区，传 tz（CLI --tz）覆盖。",
-            "核对 has_more、truncated、truncated_by_bytes、skipped_shards 和 warnings。朋友圈只覆盖桌面缓存。",
-            "经授权用 CLI 运行 wxkit sns media、wxkit sns export --media、wxkit articles fetch、wxkit media decrypt 或 wxkit clean run --execute。推荐安装工作流 ",
-            "命令为 npx skills add liusheng22/skills --skill wxkit"
+            "wxkit 是为 AI Agent 打造的微信工具箱，提供 39 个本地工具。未指定账号时先用 accounts 列出账号，多账号请用户选择并传 wxid。用 status 检查数据库和密钥状态。",
+            "日期默认使用本机时区，可传 tz（CLI 用 --tz）。检查 has_more、truncated、truncated_by_bytes、skipped_shards、shard_errors 和 warnings。用 messages_status 检查哪些消息库可读。朋友圈仅限本机缓存。",
+            "经授权用 CLI 运行 wxkit sns media、wxkit sns export --media、wxkit articles fetch、wxkit media decrypt 或 wxkit clean run --execute。",
+            "如需配套 Skill，可运行 npx skills add liusheng22/skills --skill wxkit -g"
         ),
         "capabilities": { "tools": {} },
         "serverInfo": {
@@ -692,6 +692,8 @@ pub fn tools() -> Vec<Value> {
             }),
             &[],
         ),
+        tool("messages_status","诊断聊天消息分片。默认只查首页，指定 chat 或 deep 时返回各分片条数、时间范围、失败原因和 retryable。账号 status 的库总数包含其他类型的数据库。",
+            json!({"chat":string_schema("会话名称或微信 ID"),"deep":boolean_schema("深查消息表")}), &[]),
         tool(
             "messages_list",
             "列出指定会话的聊天记录",
@@ -754,7 +756,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "messages_export",
-            "将单个会话导出为 md、jsonl、txt 或 html 文件，写入微信数据目录外，默认 md，不覆盖已有文件。HTML 媒体与增量导出请用 CLI",
+            "将单个会话导出为 md、jsonl、txt 或 html 文件，写入微信数据目录外，默认 md，不覆盖已有文件。核对 messages_complete、shard_errors 与 file_sha256，另查正文解码异常数 decode_error_total。携带媒体或增量追加请用 CLI",
             json!({
                 "chat": string_schema("会话 ID"),
                 "format": {"type":"string","enum":["md","jsonl","txt","html"],"default":"md"},
@@ -897,6 +899,28 @@ mod tests {
     }
 
     #[test]
+    fn status_forwards_chat_depth_and_replaces_default_account() {
+        let args = build_argv(
+            "messages_status",
+            &json!({"wxid":"second","chat":"room","deep":true}),
+            &["--wxid".into(), "first".into()],
+        )
+        .unwrap();
+        assert_eq!(
+            args,
+            [
+                "--wxid",
+                "second",
+                "messages",
+                "status",
+                "--chat=room",
+                "--deep",
+                "--json"
+            ]
+        );
+    }
+
+    #[test]
     fn all_tools_parse_and_enforce_constraints() {
         for spec in tools() {
             let name = spec["name"].as_str().unwrap();
@@ -961,7 +985,7 @@ mod tests {
             .iter()
             .filter_map(|t| t.get("name").and_then(Value::as_str))
             .collect();
-        assert_eq!(names.len(), 38);
+        assert_eq!(names.len(), 39);
         for expected in [
             "status",
             "contacts_members",
@@ -989,6 +1013,7 @@ mod tests {
             "sessions_list",
             "unread",
             "new_messages",
+            "messages_status",
             "messages_list",
             "messages_search",
             "messages_context",

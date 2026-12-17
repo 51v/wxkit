@@ -21,6 +21,25 @@ pub enum KeyMode {
     Passphrase,
 }
 
+#[derive(Debug)]
+pub(crate) struct PageAuthError(pub u32);
+
+impl std::fmt::Display for PageAuthError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "数据库第 {} 页 HMAC 不匹配", self.0)
+    }
+}
+impl std::error::Error for PageAuthError {}
+
+#[derive(Debug)]
+pub(crate) struct WalReplayError;
+
+impl std::fmt::Display for WalReplayError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WAL 回放失败")
+    }
+}
+
 struct PageCipher {
     key: [u8; 32],
     mac_key: [u8; 32],
@@ -48,10 +67,7 @@ impl PageCipher {
     }
 
     fn decrypt_page_image(&self, image: &[u8], page_no: u32) -> Result<Vec<u8>> {
-        ensure!(
-            self.authenticates(image, page_no),
-            "数据库第 {page_no} 页 HMAC 不匹配"
-        );
+        ensure!(self.authenticates(image, page_no), PageAuthError(page_no));
         let mut output = image.to_vec();
         let offset = if page_no == 1 {
             output[..16].copy_from_slice(HEADER);
@@ -138,7 +154,7 @@ pub fn decrypt_db_bytes(
             "SQLite 页大小或文件长度无效"
         );
         let mut db = source.to_vec();
-        wal::replay(&mut db, log, size, |_, image| Ok(image.to_vec()))?;
+        wal::replay(&mut db, log, size, |_, image| Ok(image.to_vec())).context(WalReplayError)?;
         db
     } else {
         ensure!(source.len().is_multiple_of(PAGE_SIZE), "加密数据库长度无效");
@@ -153,7 +169,8 @@ pub fn decrypt_db_bytes(
         }
         wal::replay_with_base_pages(&mut db, log, PAGE_SIZE, pages.len(), |n, image| {
             cipher.decrypt_page_image(image, n)
-        })?;
+        })
+        .context(WalReplayError)?;
         db
     };
     ensure!(output.starts_with(HEADER), "快照的 SQLite 文件头无效");

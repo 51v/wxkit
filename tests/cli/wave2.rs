@@ -113,13 +113,42 @@ fn incremental_reset_same_second_and_escaping() -> Result<()> {
         "--incremental",
         "--append",
     ];
-    assert_eq!(f.json(&args)?["exported"], 3);
+    let initial = f.json(&args)?;
+    assert_eq!(initial["exported"], 3);
+    assert_eq!(initial["decode_error_total"], 0);
+    // 模拟目标文件已发布，但进程尚未来得及把待提交检查点转正。
+    let base = if cfg!(target_os = "macos") {
+        "Library/Application Support"
+    } else if cfg!(windows) {
+        "local"
+    } else {
+        "data"
+    };
+    let data = f.user.join(base).join("wxkit");
+    let checkpoint = data
+        .join("export-checkpoints")
+        .join(ACCOUNT)
+        .join("test.json");
+    let pending = data.join("export-pending").join(ACCOUNT).join("test.json");
+    fs::rename(&checkpoint, &pending)?;
+    assert_eq!(f.json(&args)?["exported"], 0);
+    assert!(checkpoint.is_file() && !pending.exists());
+    // 旧版检查点未记录正文异常，不能把未知的历史计数当作零。
+    let mut legacy: Value = serde_json::from_slice(&fs::read(&checkpoint)?)?;
+    legacy.as_object_mut().unwrap().remove("decode_error_total");
+    fs::write(&checkpoint, serde_json::to_vec(&legacy)?)?;
     add(&db, 501, "<script>alert(1)</script>")?;
     let r = f.json(&args)?;
+    assert_eq!(r["decode_error_count"], 0);
+    assert_eq!(r.get("decode_error_total"), Some(&Value::Null));
     assert_eq!(r["exported"], 1);
     assert_eq!(r["checkpoint_updated"], true);
     let bytes = fs::read(&out)?;
-    assert_eq!(f.json(&args)?["exported"], 0);
+    use sha2::{Digest, Sha256};
+    assert_eq!(r["file_sha256"], hex::encode(Sha256::digest(&bytes)));
+    let same = f.json(&args)?;
+    assert_eq!(same["exported"], 0);
+    assert_eq!(same["file_sha256"], r["file_sha256"]);
     assert_eq!(fs::read(&out)?, bytes);
     add(&db, 502, "same time")?;
     assert_eq!(f.json(&args)?["exported_total"], 5);
@@ -133,8 +162,9 @@ fn incremental_reset_same_second_and_escaping() -> Result<()> {
         !refused.status.success()
             && String::from_utf8_lossy(&refused.stderr).contains("完整单文件")
     );
-    f.json(&args[..8])?;
+    let full = f.json(&args[..8])?;
     let page = fs::read_to_string(&out)?;
+    assert_eq!(full["file_sha256"], hex::encode(Sha256::digest(&page)));
     assert!(
         page.contains("setTimeout(filter,120)")
             && page.matches("textContent.toLowerCase()").count() == 1
@@ -157,6 +187,433 @@ fn incremental_reset_same_second_and_escaping() -> Result<()> {
     args[9] = "../escape";
     assert!(!f.run(&args)?.status.success());
     Ok(())
+}
+
+#[test]
+fn incremental_export_freezes_content_options_and_handles_empty_ranges() -> Result<()> {
+    let f = Fixture::new()?;
+    let db = database(&f)?;
+    let path = f.tmp.path().join("history.jsonl");
+    let args = [
+        "messages",
+        "export",
+        "--chat",
+        ROOM,
+        "--since",
+        "150",
+        "--format",
+        "jsonl",
+        "--incremental",
+        "--append",
+        "--out",
+        path.to_str().unwrap(),
+    ];
+    let first = f.json(&args)?;
+    assert_eq!(first["exported"], 0);
+    assert_eq!(
+        first["file_sha256"],
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(fs::read(&path)?, b"");
+    add(&db, 701, "first")?;
+    assert_eq!(f.json(&args)?["exported"], 1);
+    let original = fs::read(&path)?;
+    add(&db, 702, "second")?;
+    for flag in ["--raw", "--with-media"] {
+        let mut changed = args.to_vec();
+        changed.push(flag);
+        let result = f.run(&changed)?;
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("--reset-checkpoint"));
+        assert_eq!(fs::read(&path)?, original);
+    }
+    assert_eq!(f.json(&args)?["exported_total"], 2);
+    Ok(())
+}
+
+#[test]
+fn incremental_export_recovers_older_ids_once() -> Result<()> {
+    for format in ["jsonl", "md", "txt"] {
+        let f = Fixture::new()?;
+        let db = database(&f)?;
+        let table = format!("Msg_{:x}", md5::compute(ROOM));
+        db.execute_batch(&format!("DELETE FROM {table}"))?;
+        let insert = |local: i64, server: i64| {
+            db.execute(&format!("INSERT INTO {table}(local_id,server_id,local_type,sort_seq,real_sender_id,create_time,message_content) VALUES(?1,?2,1,7,7,?1,?3)"),
+                rusqlite::params![local,server,format!("record-{local}")])
+        };
+        insert(10, 10)?;
+        insert(30, 0)?;
+        let path = f.tmp.path().join(format!("archive.{format}"));
+        let mut args = vec![
+            "messages",
+            "export",
+            "--chat",
+            ROOM,
+            "--format",
+            format,
+            "--out",
+            path.to_str().unwrap(),
+            "--incremental",
+            "--append",
+        ];
+        assert_eq!(f.json(&args)?["exported"], 2);
+        insert(20, 0)?;
+        insert(40, 40)?;
+        insert(50, 10)?;
+        args.extend(["--limit", "1"]);
+        let first = f.json(&args)?;
+        assert_eq!(first["truncated"], true);
+        assert_eq!(first["messages_complete"], false);
+        let second = f.json(&args)?;
+        assert_eq!(second["exported_total"], 4);
+        assert_eq!(second["messages_complete"], true);
+        let data = fs::read_to_string(&path)?;
+        for n in [10, 20, 30, 40] {
+            assert_eq!(data.matches(&format!("record-{n}")).count(), 1);
+        }
+        assert!(!data.contains("record-50"));
+        assert_eq!(f.json(&args)?["exported"], 0);
+        assert_eq!(fs::read_to_string(&path)?, data);
+    }
+    Ok(())
+}
+
+#[test]
+fn short_shards_cannot_silently_replace_exports() -> Result<()> {
+    let f = Fixture::new()?;
+    let _db = database(&f)?;
+    let out = f.tmp.path().join("original.jsonl");
+    let args = [
+        "messages",
+        "export",
+        "--chat",
+        ROOM,
+        "--format",
+        "jsonl",
+        "--out",
+        out.to_str().unwrap(),
+    ];
+    f.json(&args)?;
+    let saved = fs::read(&out)?;
+    let shard = f.root.join(ACCOUNT).join("db_storage/message/message_1.db");
+    for size in [0, 8, 1024, 4095] {
+        fs::write(&shard, vec![0; size])?;
+        let status = f.json(&["messages", "status", "--deep"])?;
+        assert_eq!(status["total"], 2);
+        assert_eq!(status["failed"], 1);
+        assert!(status["shards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["reason"] == "incomplete_header"));
+        assert!(!f.run(&args)?.status.success());
+        assert_eq!(fs::read(&out)?, saved);
+        let mut fresh = args;
+        let path = f.tmp.path().join(format!("partial-{size}.jsonl"));
+        fresh[7] = path.to_str().unwrap();
+        let receipt = f.json(&fresh)?;
+        assert_eq!(receipt[0]["messages_complete"], false);
+        assert_eq!(receipt[0]["shard_errors"][0]["reason"], "incomplete_header");
+        assert!(!f
+            .run(
+                &[
+                    &fresh[..],
+                    &["--incremental", "--append", "--resume", "--state", "bad"]
+                ]
+                .concat()
+            )?
+            .status
+            .success());
+    }
+    Ok(())
+}
+
+#[test]
+fn status_checks_message_types_and_sender_fields() -> Result<()> {
+    let f = Fixture::new()?;
+    let db = database(&f)?;
+    db.execute_batch(&format!(
+        "UPDATE Msg_{:x} SET real_sender_id='bad' WHERE local_id=1",
+        md5::compute(ROOM)
+    ))?;
+    let status = f.json(&["messages", "status", "--chat", ROOM])?;
+    assert_eq!(status["failed"], 1);
+    assert_eq!(status["shards"][0]["reason"], "table_read_failed");
+    assert!(!f
+        .run(&["messages", "list", "--chat", ROOM])?
+        .status
+        .success());
+    Ok(())
+}
+
+#[test]
+fn resume_binds_effective_timezone() -> Result<()> {
+    let f = Fixture::new()?;
+    let db = database(&f)?;
+    let out = f.tmp.path().join("time.jsonl");
+    let mut args = [
+        "messages",
+        "export",
+        "--chat",
+        ROOM,
+        "--format",
+        "jsonl",
+        "--out",
+        out.to_str().unwrap(),
+        "--incremental",
+        "--append",
+        "--resume",
+        "--tz",
+        "+08:00",
+    ];
+    f.json(&args)?;
+    let saved = fs::read(&out)?;
+    add(&db, 915, "later")?;
+    args[12] = "+00:00";
+    let result = f.run(&args)?;
+    assert!(!result.status.success() && String::from_utf8_lossy(&result.stderr).contains("--tz"));
+    assert_eq!(fs::read(&out)?, saved);
+    args[12] = "+08:00";
+    assert_eq!(f.json(&args)?["exported"], 1);
+    Ok(())
+}
+
+#[test]
+fn export_counts_only_written_body_errors() -> Result<()> {
+    let f = Fixture::new()?;
+    let db = database(&f)?;
+    let table = format!("Msg_{:x}", md5::compute(ROOM));
+    db.execute_batch(&format!(
+        "UPDATE {table} SET message_content='bad', WCDB_CT_message_content=4 WHERE local_id=3"
+    ))?;
+    for format in ["jsonl", "txt", "md", "html"] {
+        let out = f.tmp.path().join(format!("full.{format}"));
+        let result = f.json(&[
+            "messages",
+            "export",
+            "--chat",
+            ROOM,
+            "--out",
+            out.to_str().unwrap(),
+            "--format",
+            format,
+        ])?;
+        let receipt = if format == "html" {
+            &result
+        } else {
+            &result[0]
+        };
+        assert_eq!(receipt["messages_complete"], true);
+        assert_eq!(receipt["decode_error_count"], 1);
+        assert_eq!(receipt["decode_error_total"], 1);
+        assert_eq!(receipt["media_decode_errors"], 0);
+    }
+    let out = f.tmp.path().join("partial.jsonl");
+    let args = [
+        "messages",
+        "export",
+        "--chat",
+        ROOM,
+        "--out",
+        out.to_str().unwrap(),
+        "--format",
+        "jsonl",
+        "--incremental",
+        "--append",
+        "--limit",
+        "2",
+    ];
+    let first = f.json(&args)?;
+    assert_eq!(first["truncated"], true);
+    assert_eq!(first["decode_error_count"], 0);
+    let second = f.json(&args)?;
+    assert_eq!(second["decode_error_count"], 1);
+    let last = f.json(&args)?;
+    assert_eq!(last["exported"], 0);
+    assert_eq!(last["decode_error_count"], 0);
+    assert_eq!(last["decode_error_total"], 1);
+    let output = cli(&f).args(args).output()?;
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("1 条消息正文解码异常"));
+    Ok(())
+}
+
+#[test]
+fn resume_large_history_and_reconcile_cross_shard_ids() -> Result<()> {
+    let f = Fixture::new()?;
+    let db = database(&f)?;
+    let table = format!("Msg_{:x}", md5::compute(ROOM));
+    let other = Connection::open(f.root.join(ACCOUNT).join("db_storage/message/message_1.db"))?;
+    messages(&other, 2)?;
+    for (shard, start) in [(&db, 0), (&other, 40000)] {
+        shard.execute_batch(&format!("DELETE FROM {table};
+          WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<60000)
+          INSERT INTO {table}(local_id,server_id,local_type,sort_seq,real_sender_id,create_time,message_content)
+          SELECT i*2,i+{start},1,i,7,100+(i%37),'history' FROM ids;
+          INSERT INTO {table}(local_id,server_id,local_type,sort_seq,real_sender_id,create_time,message_content)
+          VALUES(1,0,1,1,7,100,'local');
+          UPDATE {table} SET WCDB_CT_message_content=4 WHERE server_id IN (0,100000)"))?;
+    }
+    let out = f.tmp.path().join("history.jsonl");
+    let args = [
+        "messages",
+        "export",
+        "--chat",
+        ROOM,
+        "--out",
+        out.to_str().unwrap(),
+        "--format",
+        "jsonl",
+        "--incremental",
+        "--append",
+        "--resume",
+        "--json",
+    ];
+    let mut child = cli(&f)
+        .args(args)
+        .stderr(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()?;
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    ensure_saved(&mut lines)?;
+    child.kill()?;
+    child.wait()?;
+    let saved = fs::read_to_string(&out)?.lines().count();
+    assert!((8192..100002).contains(&saved));
+    let result = f.json(&args[..args.len() - 1])?;
+    assert_eq!(result["exported_total"], 100002);
+    assert_eq!(result["exported"], 100002 - saved);
+    assert_eq!(result["messages_complete"], true);
+    assert_eq!(result["decode_error_total"], 3);
+    let mut seen = std::collections::HashSet::new();
+    let mut shards = std::collections::HashSet::new();
+    for line in BufReader::new(fs::File::open(&out)?).lines() {
+        let row: Value = serde_json::from_str(&line?)?;
+        let id = row["server_id"].as_u64().unwrap();
+        if id == 0 {
+            assert!(shards.insert(row["source_shard"].as_str().unwrap().to_owned()));
+        } else {
+            assert!(id <= 100000 && seen.insert(id));
+        }
+    }
+    assert_eq!((seen.len(), shards.len()), (100000, 2));
+    assert_eq!(f.json(&args[..args.len() - 1])?["exported"], 0);
+    Ok(())
+}
+
+fn ensure_saved(lines: &mut impl Iterator<Item = std::io::Result<String>>) -> Result<()> {
+    for line in lines {
+        if line?.contains("已保存 8192 条消息") {
+            return Ok(());
+        }
+    }
+    anyhow::bail!("未收到首批进度")
+}
+
+#[test]
+fn accounts_identify_shards_and_require_explicit_choice() -> Result<()> {
+    let f = Fixture::new()?;
+    let _db = database(&f)?;
+    fs::create_dir_all(f.root.join("wxid_other/db_storage"))?;
+    let listing = standalone(&f).args(["accounts", "--json"]).output()?;
+    let accounts: Vec<Value> = serde_json::from_slice(&listing.stdout)?;
+    assert_eq!(accounts.len(), 2);
+    let selected = accounts.iter().find(|a| a["wxid"] == ACCOUNT).unwrap();
+    assert_eq!(selected["message_shards"], 1);
+    assert!(selected["last_db_change"].is_number());
+    let err = standalone(&f).args(["status", "--json"]).output()?;
+    assert!(!err.status.success());
+    assert!(String::from_utf8_lossy(&err.stderr).contains("--wxid"));
+    assert_eq!(f.json(&["status"])?["wxid"], ACCOUNT);
+    Ok(())
+}
+
+#[test]
+fn incremental_media_counts_cross_internal_batches() -> Result<()> {
+    let f = Fixture::new()?;
+    let db = database(&f)?;
+    let table = format!("Msg_{:x}", md5::compute(ROOM));
+    db.execute_batch(&format!("DELETE FROM {table};
+        WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<8200)
+        INSERT INTO {table}(local_id,server_id,local_type,sort_seq,real_sender_id,create_time,message_content)
+        SELECT i*2,i,CASE WHEN i IN (1,8193) THEN 3 ELSE 1 END,i,7,i,'sample' FROM ids;"))?;
+    let out = f.tmp.path().join("batches.jsonl");
+    let args = [
+        "messages",
+        "export",
+        "--chat",
+        ROOM,
+        "--format",
+        "jsonl",
+        "--out",
+        out.to_str().unwrap(),
+        "--with-media",
+        "--incremental",
+        "--append",
+        "--limit",
+        "8195",
+    ];
+    let first = f.json(&args)?;
+    assert_eq!(first["exported"], 8195);
+    assert_eq!(first["truncated"], true);
+    assert_eq!(first["media_missing"], 2);
+    db.execute_batch(&format!("INSERT INTO {table}(local_id,server_id,local_type,sort_seq,real_sender_id,create_time,message_content)
+        VALUES(3,0,1,1,7,1,'late')"))?;
+    let next = f.json(&args)?;
+    assert_eq!(next["exported"], 6);
+    assert_eq!(next["truncated"], false);
+    let body = fs::read_to_string(out)?;
+    assert_eq!(body.lines().count(), 8201);
+    assert_eq!(body.matches("\"media\":").count(), 2);
+    assert_eq!(body.matches("\"late\"").count(), 1);
+    Ok(())
+}
+
+#[test]
+fn incremental_pages_deduplicate_servers_and_keep_shard_local_ids() -> Result<()> {
+    let mut f = Fixture::new()?;
+    for shard in ["message/message_0.db", "message/message_1.db"] {
+        f.db(shard, true, |db| messages(db, 2))?;
+    }
+    f.import()?;
+    let path = f.tmp.path().join("pages.jsonl");
+    let args = [
+        "messages",
+        "export",
+        "--chat",
+        ROOM,
+        "--format",
+        "jsonl",
+        "--limit",
+        "2",
+        "--out",
+        path.to_str().unwrap(),
+        "--incremental",
+        "--append",
+    ];
+    for (count, truncated) in [(2, true), (2, false), (0, false)] {
+        let receipt = f.json(&args)?;
+        assert_eq!(receipt["exported"], count);
+        assert_eq!(receipt["truncated"], truncated);
+    }
+    let bytes = fs::read(&path)?;
+    let rows = serde_json::Deserializer::from_slice(&bytes)
+        .into_iter::<Value>()
+        .collect::<Result<Vec<_>, _>>()?;
+    let local: Vec<_> = rows.iter().filter(|row| row["server_id"] == 0).collect();
+    assert_eq!(local.len(), 2);
+    assert_ne!(local[0]["source_shard"], local[1]["source_shard"]);
+    for server in [101, 103] {
+        assert_eq!(
+            rows.iter().filter(|row| row["server_id"] == server).count(),
+            1
+        );
+    }
+    f.db("message/message_2.db", false, |db| messages(db, 2))?;
+    assert!(!f.run(&args)?.status.success());
+    assert_eq!(fs::read(path)?, bytes);
+    f.assert_readonly()
 }
 
 #[test]
@@ -210,12 +667,10 @@ fn shard_cursor_and_output_integrity() -> Result<()> {
         .status
         .success());
     assert!(!f.run(&args[..11])?.status.success());
-    for format in ["txt", "jsonl"] {
-        args[5] = format;
-        let mut flags = args[..8].to_vec();
-        flags.push("--with-media");
-        assert!(!f.run(&flags)?.status.success());
-    }
+    args[5] = "txt";
+    let mut flags = args[..8].to_vec();
+    flags.push("--with-media");
+    assert!(!f.run(&flags)?.status.success());
     args[5] = "md";
     assert!(!f.run(&args)?.status.success());
     args[5] = "jsonl";
@@ -249,6 +704,181 @@ fn shard_cursor_and_output_integrity() -> Result<()> {
 }
 
 #[test]
+fn status_keeps_all_failures_and_no_private_details() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.db("message/message_0.db", false, |db| messages(db, 0))?;
+    f.db("message/message_1.db", true, |db| {
+        db.execute_batch("CREATE TABLE Msg_bad(a);")?;
+        Ok(())
+    })?;
+    f.import()?;
+    let r = f.json(&["messages", "status", "--deep"])?;
+    assert_eq!(r["failed"], 2);
+    assert_eq!(r["readable"], 0);
+    assert!(r["shards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["reason"] == "table_read_failed"));
+    assert!(!r.to_string().contains(ACCOUNT));
+    assert!(!r.to_string().contains("Msg_bad"));
+    f.assert_readonly()
+}
+
+#[test]
+fn status_distinguishes_unchecked_unreadable_and_empty() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.db("message/message_0.db", true, |db| messages(db, 0))?;
+    f.db("message/message_1.db", false, |db| messages(db, 0))?;
+    f.db("message/message_2.db", true, |db| messages(db, 0))?;
+    f.import()?;
+    let path = f.root.join(ACCOUNT).join("db_storage/message/message_2.db");
+    let bytes = f.originals.get_mut(&path).unwrap();
+    bytes[4096] ^= 1;
+    fs::write(path, bytes)?;
+    let quick = f.json(&["messages", "status"])?;
+    assert!(quick["readable"].is_null());
+    assert_eq!(quick["failed"], 1);
+    let deep = f.json(&["messages", "status", "--chat", ROOM])?;
+    assert_eq!(deep["readable"], 1);
+    assert_eq!(deep["failed"], 2);
+    let shard = |n| {
+        deep["shards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["shard"] == format!("message/message_{n}.db"))
+            .unwrap()
+    };
+    assert_eq!(shard(0)["row_count"], 3);
+    assert_eq!(shard(0)["first_time"], 100);
+    assert_eq!(shard(0)["last_time"], 104);
+    assert_eq!(shard(1)["reason"], "missing_key");
+    assert_eq!(shard(2)["reason"], "page_auth_failed");
+    assert_eq!(shard(2)["page"], 2);
+    assert!(!deep.to_string().contains(ROOM));
+    assert!(!deep.to_string().contains("Needle"));
+    let empty = f.json(&["messages", "status", "--chat", "wxid_friend"])?;
+    assert!(empty["shards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["status"] == "empty"));
+    let absent = f.json(&["messages", "status", "--chat", "wxid_absent"])?;
+    assert!(absent["shards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["status"] == "no_match"));
+    let file = f.tmp.path().join("partial.jsonl");
+    let partial = f.json(&[
+        "messages",
+        "export",
+        "--chat",
+        ROOM,
+        "--format",
+        "jsonl",
+        "--out",
+        file.to_str().unwrap(),
+    ])?;
+    assert_eq!(partial[0]["truncated"], false);
+    assert_eq!(partial[0]["messages_complete"], false);
+    let expected = &partial[0]["shard_errors"];
+    assert_eq!(expected.as_array().unwrap().len(), 2);
+    assert_eq!(expected[0]["stage"], "snapshot");
+    assert_eq!(expected[0]["reason"], "page_auth_failed");
+    assert_eq!(expected[0]["page"], 2);
+    assert_eq!(expected[1]["reason"], "missing_key");
+    assert_eq!(expected[1]["retryable"], false);
+    assert!(!expected.to_string().contains(ROOM));
+    assert!(!expected.to_string().contains(ACCOUNT));
+    for args in [
+        &["messages", "list", "--chat", ROOM][..],
+        &["messages", "search", "Needle", "--no-index"],
+        &["report", "--chat", ROOM],
+        &["stats"],
+    ] {
+        let result = f.json(args)?;
+        assert_eq!(result["shard_errors"], *expected, "{args:?}");
+        assert_eq!(result["skipped_shards"], partial[0]["skipped_shards"]);
+    }
+    f.assert_readonly()
+}
+
+#[test]
+fn export_limit_reports_only_undelivered_rows() -> Result<()> {
+    let f = Fixture::new()?;
+    let _db = database(&f)?;
+    let out = f.tmp.path().join("limited.jsonl");
+    let mut args = vec![
+        "messages",
+        "export",
+        "--chat",
+        ROOM,
+        "--format",
+        "jsonl",
+        "--out",
+        out.to_str().unwrap(),
+        "--limit",
+        "2",
+    ];
+    let r = f.json(&args)?;
+    assert_eq!(r[0]["truncated"], true);
+    assert_eq!(r[0]["messages_complete"], false);
+    let times = || -> Result<Vec<i64>> {
+        fs::read_to_string(&out)?
+            .lines()
+            .map(|s| {
+                Ok(serde_json::from_str::<Value>(s)?["create_time"]
+                    .as_i64()
+                    .unwrap())
+            })
+            .collect()
+    };
+    assert_eq!(times()?, [102, 103]);
+    args[9] = "3";
+    assert_eq!(f.json(&args)?[0]["messages_complete"], true);
+    fs::remove_file(&out)?;
+    args[9] = "1";
+    args.extend(["--incremental", "--append"]);
+    for expected in [true, true, false] {
+        let r = f.json(&args)?;
+        assert_eq!(r["exported"], 1);
+        assert_eq!(r["truncated"], expected);
+    }
+    assert_eq!(times()?, [100, 102, 103]);
+    Ok(())
+}
+
+#[test]
+fn video_channel_card_metadata_and_filter() -> Result<()> {
+    let f = Fixture::new()?;
+    let db = database(&f)?;
+    let xml = "<msg><appmsg><type>51</type><finderFeed><objectId>18446744073709551615</objectId><nickname>投稿人</nickname><desc><![CDATA[旅行短片]]></desc><createTime>123</createTime><mediaList><media><url>secret-url</url></media></mediaList></finderFeed></appmsg></msg>";
+    for (id, kind) in [(501, 49_i64), (502, 49 | (51_i64 << 32))] {
+        db.execute(&format!("INSERT INTO Msg_{:x}(local_id,server_id,local_type,sort_seq,real_sender_id,create_time,message_content) VALUES(?1,?1,?2,100,7,120,?3)",md5::compute(ROOM)),rusqlite::params![id,kind,xml])?;
+    }
+    let r = f.json(&[
+        "messages",
+        "list",
+        "--chat",
+        ROOM,
+        "--type",
+        "video-channel",
+    ])?;
+    assert_eq!(r["messages"].as_array().unwrap().len(), 2);
+    assert!(!r.to_string().contains("secret-url"));
+    for m in r["messages"].as_array().unwrap() {
+        assert_eq!(m["msg_type"], "video_channel");
+        assert_eq!(m["meta"]["feed_id"], "18446744073709551615");
+        assert_eq!(m["meta"]["author"], "投稿人");
+        assert_eq!(m["meta"]["desc"], "旅行短片");
+        assert_eq!(m["meta"]["create_time"], 123);
+    }
+    Ok(())
+}
+
+#[test]
 fn local_image_and_missing() -> Result<()> {
     let mut f = Fixture::new()?;
     let db = database(&f)?;
@@ -266,6 +896,21 @@ fn local_image_and_missing() -> Result<()> {
         failed_out.to_str().unwrap(),
     ];
     assert_eq!(f.json(&media_args)?["media_db_unavailable"], 2);
+    let retry_path = f.tmp.path().join("retry.jsonl");
+    let args = [
+        "messages",
+        "export",
+        "--chat",
+        ROOM,
+        "--format",
+        "jsonl",
+        "--with-media",
+        "--incremental",
+        "--append",
+        "--out",
+        retry_path.to_str().unwrap(),
+    ];
+    assert_eq!(f.json(&args)?["media_missing"], 2);
     let hash = "0123456789abcdef0123456789abcdef";
     f.db("message/message_resource.db",true,|db|{
         db.execute_batch("CREATE TABLE ChatName2Id(user_name);
@@ -285,7 +930,18 @@ fn local_image_and_missing() -> Result<()> {
         b"GIF89ademo;".iter().map(|c| c ^ 119).collect::<Vec<u8>>(),
     )?;
     f.import()?;
-    for format in ["html", "md"] {
+    let mut retry = args.to_vec();
+    retry.push("--retry-media");
+    let receipt = f.json(&retry)?;
+    assert_eq!(receipt["media_retried"], 2);
+    assert_eq!(receipt["media_recovered"], 1);
+    assert_eq!(receipt["media_still_missing"], 1);
+    assert_eq!(receipt["exported"], 0);
+    let retried = fs::read_to_string(&retry_path)?;
+    assert_eq!(retried.matches("\"available\"").count(), 1);
+    assert_eq!(retried.matches("\"missing_file\"").count(), 1);
+    assert_eq!(f.json(&retry)?["media_retried"], 1);
+    for format in ["html", "md", "jsonl"] {
         let out = f.tmp.path().join(format!("chat #.{format}"));
         let r = f.json(&[
             "messages",
@@ -302,6 +958,23 @@ fn local_image_and_missing() -> Result<()> {
         assert_eq!(r["media_missing"], 1);
         assert_eq!(r["media_missing_file"], 1);
         let page = fs::read_to_string(&out)?;
+        if format == "jsonl" {
+            let rows = page
+                .lines()
+                .map(serde_json::from_str::<Value>)
+                .collect::<serde_json::Result<Vec<_>>>()?;
+            assert!(rows[0].get("media").is_none());
+            let media = &rows.iter().find(|m| m["local_id"] == 9).unwrap()["media"];
+            assert_eq!(media["status"], "available");
+            assert_eq!(media["is_thumbnail"], false);
+            let rel = media["relative_path"].as_str().unwrap();
+            assert!(rel.starts_with("chat #_assets/"));
+            assert_eq!(fs::read(f.tmp.path().join(rel))?, b"GIF89ademo;");
+            let missing = &rows.iter().find(|m| m["local_id"] == 10).unwrap()["media"];
+            assert_eq!(missing["status"], "missing_file");
+            assert!(missing.get("relative_path").is_none());
+            continue;
+        }
         assert!(page.contains(if format == "html" {
             "<img src=\"chat%20%23_assets/"
         } else {
@@ -862,9 +1535,20 @@ fn http_routes_guard_and_live_sse() -> Result<()> {
             .as_array()
             .unwrap()
             .len(),
-        28
+        29
+    );
+    assert_eq!(
+        query(
+            "GET",
+            "/api/v1/messages/status?deep=true&chat=demo%40chatroom",
+            true,
+            200
+        )?,
+        f.json(&["messages", "status", "--chat", ROOM, "--deep"])?
     );
     for path in [
+        "messages/status?deep=maybe",
+        "messages/status?chat=a&chat=b",
         "messages?chat=demo&chat=other",
         "contacts?kind=all&kind=person",
         "sns/notifications?kind=like&kind=comment",

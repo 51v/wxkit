@@ -30,6 +30,7 @@ impl Stamp {
         };
         let mut source = File::open(&db.abs_path)?;
         let m = source.metadata()?;
+        anyhow::ensure!(m.len() >= 4096, "数据库不足一页，无法确认完整性");
         let mut header = [0; 16];
         source.read_exact(&mut header)?;
         let wal = wal_metadata(&db.abs_path)?;
@@ -56,6 +57,17 @@ pub struct Snapshot {
 }
 
 const READ_ONLY: &str = "缓存目录不可写且无最新快照，请恢复缓存目录的写权限";
+
+#[derive(Debug)]
+pub(crate) struct SourceChanged;
+
+impl std::fmt::Display for SourceChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("读取期间源库或 WAL 持续变化，请重试")
+    }
+}
+
+impl std::error::Error for SourceChanged {}
 
 fn unwritable(error: &anyhow::Error) -> bool {
     error.downcast_ref::<io::Error>().is_some_and(|e| {
@@ -119,7 +131,10 @@ pub fn snapshot(
         &path,
     )?;
     let sidecar = suffixed(&path, ".meta.json");
-    for _ in 0..3 {
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(25 * attempt));
+        }
         let before = Stamp::read(db)?;
         let material = match &before.salt_hex {
             Some(salt) => {
@@ -155,20 +170,24 @@ pub fn snapshot(
             ensure!(fresh, READ_ONLY);
             return Ok(Snapshot { path, _lock: lock });
         }
-        let build = || -> Result<Vec<u8>> {
+        let capture = || -> Result<_> {
             let bytes = fs::read(&db.abs_path)?;
             let wal = if before.wal_size.is_some() {
                 fs::read(suffixed(&db.abs_path, "-wal"))?
             } else {
                 vec![]
             };
-            decrypt_db_bytes(&bytes, &wal, material.as_ref().map(|(k, m)| (k, *m)))
+            Ok((bytes, wal))
         };
-        let result = build();
+        let result = capture();
+        // 只在复制期间要求源库稳定。之后的写入不会改变已经捕获的字节，
+        // 下次读取仍会用原始时间戳判定缓存是否过期。
         if Stamp::read(db)? != before {
             continue;
         }
-        let bytes = result?;
+        let (source_bytes, wal) = result?;
+        let bytes = decrypt_db_bytes(&source_bytes, &wal, material.as_ref().map(|(k, m)| (k, *m)))?;
+        drop((source_bytes, wal));
         // 先撤下旧标记，进程在两次替换之间退出时，下次会重建。
         match fs::remove_file(&sidecar) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
@@ -182,7 +201,7 @@ pub fn snapshot(
         write_private(&sidecar, &serde_json::to_vec(&meta)?)?;
         return Ok(Snapshot { path, _lock: lock });
     }
-    bail!("读取期间源库或 WAL 持续变化，请重试")
+    bail!(SourceChanged)
 }
 
 pub fn export(source: &Path, snapshot: &Snapshot, out: &Path) -> Result<()> {

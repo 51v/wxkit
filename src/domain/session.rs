@@ -338,7 +338,7 @@ pub fn feed(
     }
     Ok(
         json!({"chats":chats,"total_unread_chats":totals.chats,"total_unread_messages":totals.messages,
-                "notification_layout":layout,"unread_by_notification":breakdown,"skipped_shards":skipped,
+                "notification_layout":layout,"unread_by_notification":breakdown,"skipped_shards":skipped.skipped_shards,"shard_errors":skipped.shard_errors,
                 "decode_error_count":decode_error_count,"count_basis":"local_session_database"}),
     )
 }
@@ -357,7 +357,7 @@ fn new_messages(
     // 先按实际消息时间统计，SessionTable 的末条时间可能在所查窗口之外。
     let names: Vec<_> = sessions.iter().map(|s| s.username.clone()).collect();
     let mut totals = BTreeMap::<String, (usize, i64, usize)>::new();
-    let mut skipped = vec![];
+    let mut skipped = message::Coverage::default();
     if !names.is_empty() {
         let (parts, missing) = message::analyze(
             dbs,
@@ -406,7 +406,7 @@ fn new_messages(
         .collect();
     let (batches, missing) = message::query_many(dbs, book, &queries)?;
     anyhow::ensure!(
-        queries.is_empty() || per_chat == 0 || missing == skipped,
+        queries.is_empty() || per_chat == 0 || missing.skipped_shards == skipped.skipped_shards,
         "统计期间可读分片发生变化，请重试"
     );
     let mut chats = vec![];
@@ -418,7 +418,7 @@ fn new_messages(
  "message_count":messages.len(),"total_messages":n,"returned_messages":messages.len(),"truncated":n>messages.len(),"decode_error_count":errors,"messages":messages}));
     }
     Ok(
-        json!({"since":range.0,"until":range.1,"offset":offset,"total_chats":matched,"total_messages":total,"total_chats_matched":matched,"returned_chats":chats.len(),"chats_truncated":matched>chats.len(),"total_messages_matched":total,"returned_messages":returned,"messages_truncated":returned<total,"has_more":offset.saturating_add(chats.len())<matched,"decode_error_count":errors,"skipped_shards":skipped,"chats":chats}),
+        json!({"since":range.0,"until":range.1,"offset":offset,"total_chats":matched,"total_messages":total,"total_chats_matched":matched,"returned_chats":chats.len(),"chats_truncated":matched>chats.len(),"total_messages_matched":total,"returned_messages":returned,"messages_truncated":returned<total,"has_more":offset.saturating_add(chats.len())<matched,"decode_error_count":errors,"skipped_shards":skipped.skipped_shards,"shard_errors":skipped.shard_errors,"chats":chats}),
     )
 }
 

@@ -198,7 +198,13 @@ fn sqlcipher_wal_page_number_is_authenticated() -> Result<()> {
     let swapped = wal_file(false, &[(2, 2, frames[..SIZE].to_vec())]);
     assert!(sqlcipher::decrypt_db_bytes(&encrypted, &swapped, Some((&KEY, KeyMode::Raw))).is_err());
     let zero = wal_file(false, &[(2, 2, vec![0; SIZE])]);
-    assert!(sqlcipher::decrypt_db_bytes(&encrypted, &zero, Some((&KEY, KeyMode::Raw))).is_err());
+    let error =
+        sqlcipher::decrypt_db_bytes(&encrypted, &zero, Some((&KEY, KeyMode::Raw))).unwrap_err();
+    assert!(error.is::<sqlcipher::WalReplayError>());
+    assert_eq!(
+        error.downcast_ref::<sqlcipher::PageAuthError>().unwrap().0,
+        2
+    );
     Ok(())
 }
 

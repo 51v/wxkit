@@ -277,7 +277,7 @@ pub fn run(
     }
     let count = rows.len();
     rows.truncate(limit);
-    let mut result = json!({"as_of":now,"since":range.0,"until":range.1,"tz":message::timezone(at.tz.as_deref())?,"decode_error_count":errors,"count":count,"items":rows,"skipped_shards":skipped});
+    let mut result = json!({"as_of":now,"since":range.0,"until":range.1,"tz":message::timezone(at.tz.as_deref())?,"decode_error_count":errors,"count":count,"items":rows,"skipped_shards":skipped.skipped_shards,"shard_errors":skipped.shard_errors});
     match cmd {
         Command::Awaiting { .. } => result["mute_unknown_count"] = json!(mute_unknown_count),
         Command::Bonds { .. } => {

@@ -491,7 +491,7 @@ pub fn run(dbs: &Databases<'_>, cmd: &Command) -> Result<Value> {
         all.count(transfer.finish(), o, groups, offset)?;
     }
     let mut total = all.total;
-    let mut result = json!({"since":range.0,"until":range.1,"tz":message::timezone(o.tz.as_deref())?,"decode_error_count":all.decode_errors,"skipped_shards":skipped,"details":all.details.into_values().rev().collect::<Vec<_>>()});
+    let mut result = json!({"since":range.0,"until":range.1,"tz":message::timezone(o.tz.as_deref())?,"decode_error_count":all.decode_errors,"skipped_shards":skipped.skipped_shards,"shard_errors":skipped.shard_errors,"details":all.details.into_values().rev().collect::<Vec<_>>()});
     match cmd {
         Command::Money(_) => {
             let money = total.money.get_or_insert_with(Money::default);

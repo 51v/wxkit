@@ -61,6 +61,12 @@ impl State {
     pub fn save(&self, value: &impl Serialize) -> Result<()> {
         write_private(&self.path, &serde_json::to_vec(value)?)
     }
+
+    /// 两份状态均持有独占锁，直接提交已写好的检查点。
+    pub fn publish_to(&self, destination: &Self) -> Result<()> {
+        fs::rename(&self.path, &destination.path)?;
+        Ok(())
+    }
 }
 
 #[test]

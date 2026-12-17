@@ -82,7 +82,7 @@ pub fn query(
         "total_messages":stats.counts.total, "sent_messages":stats.counts.sent,
         "since":since,"until":until,"tz":super::message::timezone(tz)?,"decode_error_count":stats.decode_errors,
         "received_messages":stats.counts.total-stats.counts.sent-stats.counts.unknown,"unknown_sender":stats.counts.unknown, "by_type":stats.by_type,
-        "by_hour":stats.by_hour, "skipped_shards":skipped,
+        "by_hour":stats.by_hour, "skipped_shards":skipped.skipped_shards,"shard_errors":skipped.shard_errors,
     });
     let mut ranking: Vec<_> = stats.ranking.into_iter().collect();
     let active = ranking.len();
