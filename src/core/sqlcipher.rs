@@ -151,7 +151,7 @@ pub fn decrypt_db_bytes(
         for (index, image) in pages[..count].iter().enumerate().skip(1) {
             cipher.append_database_page(&mut db, image, index + 1)?;
         }
-        wal::replay(&mut db, log, PAGE_SIZE, |n, image| {
+        wal::replay_with_base_pages(&mut db, log, PAGE_SIZE, pages.len(), |n, image| {
             cipher.decrypt_page_image(image, n)
         })?;
         db
