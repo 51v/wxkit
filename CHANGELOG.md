@@ -5,14 +5,20 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)（0.x 阶段：新增能力升 minor，修复升 patch）。
 
-## [Unreleased]
+## [0.10.1] - 2026-12-19
 
-### Fixed
+本版修复了部分 macOS 用户更新微信后无法同步数据库密钥的问题。检查账号状态时，即使某个消息库太小、读不出完整的第一页，也能看到其他库的检查结果。
 
-- macOS 密钥采集改用 dyld interposition 拦截 PBKDF2，覆盖 `dlsym` 动态解析和延迟加载，修复仅依赖 fishhook 导入表时漏采的问题。新增原生回归测试，核对采集前后函数返回值与派生结果一致。
-- 微信 4.2.1（build 270692）本机实测完成单账号 20/20 个库的首次取钥和解密导出；全文索引完整性检查及客户端重新登录提示的限制记录在兼容性文档中。
-- macOS 默认微信路径兼容 `/Applications/微信.app`，仍优先使用 `/Applications/WeChat.app`；自定义安装位置继续通过 `--wechat-bin` 指定。
-- 密钥状态检查在所选范围没有数据库时返回 `no_databases`，不再误报 `ready`。解密和索引区分 `missing_key` 与 `stale_key`；零结果同步不再宣称已保存密钥，也不据此推断登录状态或版本兼容性。
+### 问题修复
+
+- macOS 上可以自动识别安装在“应用程序”目录中的 `微信.app`。如果同时存在 `WeChat.app`，仍优先使用后者。
+- 同步未获取到密钥时，不再提示已保存密钥，也不会据此判断微信未登录或版本不兼容。数据库解密和索引报错会区分密钥缺失（`missing_key`）和密钥失效（`stale_key`）。
+- 所选范围内没有数据库时，`status` 返回 `no_databases`，不再误报 `ready`。
+- `status`、`keys status` 和 `db list` 会将不足一页的消息库标记为 `incomplete_header`。`status --json` 在 `coverage.incomplete_header` 中单独统计这些库，避免将其计入可读或密钥异常的数量。
+
+### 兼容性说明
+
+macOS 微信 4.2.1（构建号 270692）的单账号测试中，20 个数据库均成功导出。17 个通过整库完整性检查，另外 3 个全文索引库仅通过逐表检查。测试期间微信曾提示重新登录，原因尚未确认。构建号 270691 尚未验证。
 
 ## [0.10.0] - 2026-12-18
 
