@@ -3,7 +3,7 @@ use super::{
     paths::{lock_file, now, private_subdir, write_private},
     sqlcipher::{read_page, verify_page_key, KeyMode},
 };
-use anyhow::{anyhow, ensure, Result};
+use anyhow::{anyhow, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, io, path::Path};
 
@@ -16,6 +16,12 @@ pub struct StoredKey {
 }
 
 impl StoredKey {
+    pub(super) fn for_salt<'a>(stored: Option<&'a Self>, salt: &str) -> Result<&'a Self> {
+        let key = stored.context("missing_key: 当前数据库缺少密钥")?;
+        ensure!(key.salt_hex == salt, "stale_key: 密钥已失效");
+        Ok(key)
+    }
+
     pub fn bytes(&self) -> Result<[u8; 32]> {
         let mut key = [0; 32];
         hex::decode_to_slice(&self.key_hex, &mut key)

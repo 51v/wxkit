@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include <CommonCrypto/CommonKeyDerivation.h>
+#include <CommonCrypto/CommonCryptoError.h>
 
 typedef struct sqlite3 sqlite3;
 
@@ -209,10 +210,6 @@ static int (*orig_sqlite3_key)(sqlite3 *db, const void *pKey, int nKey) = NULL;
 static int (*orig_sqlite3_key_v2)(sqlite3 *db, const char *zDbName, const void *pKey, int nKey) =
     NULL;
 static const char *(*sqlite3_db_filename_fn)(sqlite3 *db, const char *zDbName) = NULL;
-static int (*orig_CCKeyDerivationPBKDF)(CCPBKDFAlgorithm algorithm, const char *password,
-                                        size_t passwordLen, const uint8_t *salt, size_t saltLen,
-                                        CCPseudoRandomAlgorithm prf, uint32_t rounds,
-                                        uint8_t *derivedKey, size_t derivedKeyLen) = NULL;
 
 struct db_salt_entry {
   uint8_t salt[16];
@@ -487,20 +484,25 @@ static int hook_CCKeyDerivationPBKDF(CCPBKDFAlgorithm algorithm, const char *pas
                                      size_t passwordLen, const uint8_t *salt, size_t saltLen,
                                      CCPseudoRandomAlgorithm prf, uint32_t rounds,
                                      uint8_t *derivedKey, size_t derivedKeyLen) {
-  if (algorithm == kCCPBKDF2 && saltLen == 16) {
+  // dyld excludes the interposing image's own references: this calls the real
+  // function without dlsym (which would resolve back to this replacement).
+  int result = CCKeyDerivationPBKDF(algorithm, password, passwordLen, salt, saltLen, prf,
+                                    rounds, derivedKey, derivedKeyLen);
+  if (result == kCCSuccess && algorithm == kCCPBKDF2 && saltLen == 16) {
     maybe_dump_key_from_pbkdf2(password, passwordLen, salt, saltLen, rounds, prf);
   }
-  int (*fn)(CCPBKDFAlgorithm, const char *, size_t, const uint8_t *, size_t,
-            CCPseudoRandomAlgorithm, uint32_t, uint8_t *, size_t) = orig_CCKeyDerivationPBKDF;
-  if (!fn) {
-    fn = (int (*)(CCPBKDFAlgorithm, const char *, size_t, const uint8_t *, size_t,
-                  CCPseudoRandomAlgorithm, uint32_t, uint8_t *, size_t))dlsym(
-        RTLD_DEFAULT, "CCKeyDerivationPBKDF");
-  }
-  return fn ? fn(algorithm, password, passwordLen, salt, saltLen, prf, rounds, derivedKey,
-                 derivedKeyLen)
-            : -1;
+  return result;
 }
+
+// Unlike fishhook, dyld interposition also applies to dlsym results and images
+// loaded after our constructor. WeChat's libwxld loader resolves imports for
+// Resources/wechat.dylib outside the ordinary indirect-symbol-table path.
+// Do not fishhook this symbol as well: that could rebind our forwarding call.
+__attribute__((used)) static const struct {
+  const void *replacement;
+  const void *original;
+} pbkdf_interpose __attribute__((section("__DATA,__interpose"))) = {
+    (const void *)hook_CCKeyDerivationPBKDF, (const void *)CCKeyDerivationPBKDF};
 
 __attribute__((constructor)) static void init_key_dumper(void) {
   sqlite3_db_filename_fn =
@@ -513,12 +515,10 @@ __attribute__((constructor)) static void init_key_dumper(void) {
   struct rebinding binds[] = {
       {"sqlite3_key", (void *)hook_sqlite3_key, (void **)&orig_sqlite3_key},
       {"sqlite3_key_v2", (void *)hook_sqlite3_key_v2, (void **)&orig_sqlite3_key_v2},
-      {"CCKeyDerivationPBKDF", (void *)hook_CCKeyDerivationPBKDF,
-       (void **)&orig_CCKeyDerivationPBKDF},
   };
   rebind_symbols(binds, sizeof(binds) / sizeof(binds[0]));
 
-  log_line("[init] wxkit key_dumper loaded (prog=%s pbkdf2=%p sqlite3_key=%p sqlite3_key_v2=%p)",
-           getprogname(), (void *)orig_CCKeyDerivationPBKDF, (void *)orig_sqlite3_key,
-           (void *)orig_sqlite3_key_v2);
+  log_line("[init] wxkit key_dumper loaded (prog=%s pbkdf2=dyld_interpose "
+           "sqlite3_key_rebound=%d sqlite3_key_v2_rebound=%d)",
+           getprogname(), orig_sqlite3_key != NULL, orig_sqlite3_key_v2 != NULL);
 }

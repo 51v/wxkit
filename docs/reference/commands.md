@@ -36,6 +36,7 @@ wxkit messages status --chat '项目群' --json
 
 - `accounts` 列出各账号的消息分片数和最近数据库或 WAL 修改时间（Unix 秒），便于选择 `--wxid`。文件时间不代表最后聊天时间。分片诊断也支持 HTTP `GET /api/v1/messages/status?deep=true`，可传 `chat`。
 - `wxkit status --json` 返回 `key_state` 和 `next_step`。首次使用或所有密钥失效时，可用 `wxkit keys sync --from <文件>` 导入有效密钥。
+- 所选范围没有数据库时，`key_state` 为 `no_databases`，请核对账号和范围。解密和索引的 `missing_key` 表示缺少密钥，`stale_key` 表示盐或密钥校验不匹配；采集结果为零不能单独用于判断登录状态或版本兼容性。
 - 缓存只读时，源库与 WAL 的文件信息、快照大小和加密库密钥均通过校验才复用快照。过期时需恢复缓存写权限。
 - `messages status` 只检查分片首页。`--deep` 或 `--chat` 读取快照，返回分片状态、原始行数和时间范围，跨分片可能重复。MCP 对应 `messages_status`。视频号卡片用 `--type video-channel`，`meta` 包含可解析的作者、标题和作品标识。
 - `messages status --deep` 逐条解析消息，`decode_errors` 统计无法正常解码的正文。分片不足一页时报告 `incomplete_header`，禁止以不完整结果覆盖已有文件。

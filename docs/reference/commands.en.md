@@ -35,6 +35,8 @@ wxkit messages status --chat 'Team A' --json
 ```
 
 - `accounts` shows message shard counts and the latest database or WAL modification time (Unix seconds) for selecting `--wxid`. HTTP clients can check shards with `GET /api/v1/messages/status?deep=true` and an optional `chat`.
+- `wxkit status --json` returns `key_state` and `next_step`. Use `wxkit keys sync --from <file>` to import valid keys when none are available or all have expired.
+- An empty selection reports `key_state: no_databases`; check the account and scope. Decryption and indexing report `missing_key` for an absent key and `stale_key` for a salt or key verification mismatch. Capturing zero keys does not establish login status or client compatibility.
 - A read-only cache can reuse a snapshot if its size, source and WAL stamps and any required database key pass verification. Stale snapshots require write access.
 - `messages status` checks shard headers. Pass `--deep` or `--chat` for per-shard row counts and time ranges. Counts can overlap. The MCP tool is `messages_status`. Use `--type video-channel` for video channel cards.
 - `messages status --deep` parses each message and reports body decoding problems in `decode_errors`. A short shard reports `incomplete_header` and blocks replacement of existing exports.

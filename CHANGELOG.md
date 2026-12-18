@@ -5,6 +5,15 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)（0.x 阶段：新增能力升 minor，修复升 patch）。
 
+## [Unreleased]
+
+### Fixed
+
+- macOS 密钥采集改用 dyld interposition 拦截 PBKDF2，覆盖 `dlsym` 动态解析和延迟加载，修复仅依赖 fishhook 导入表时漏采的问题。新增原生回归测试，核对采集前后函数返回值与派生结果一致。
+- 微信 4.2.1（build 270692）本机实测完成单账号 20/20 个库的首次取钥和解密导出；全文索引完整性检查及客户端重新登录提示的限制记录在兼容性文档中。
+- macOS 默认微信路径兼容 `/Applications/微信.app`，仍优先使用 `/Applications/WeChat.app`；自定义安装位置继续通过 `--wechat-bin` 指定。
+- 密钥状态检查在所选范围没有数据库时返回 `no_databases`，不再误报 `ready`。解密和索引区分 `missing_key` 与 `stale_key`；零结果同步不再宣称已保存密钥，也不据此推断登录状态或版本兼容性。
+
 ## [0.10.0] - 2026-12-18
 
 本版重点改进大批量聊天导出。中断后可以续传，缺失的媒体可以单独重试。导出结果会分别说明消息是否截断、正文是否解码成功、媒体是否找到。

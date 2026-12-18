@@ -2268,9 +2268,9 @@ mod tests {
             assert!(revoke_basis(10000, s).is_some());
         }
         for s in ["群公告已撤回", "撤回通知设置", "recalled settings"] {
-            assert!(!revoke_basis(10000, s).is_some());
+            assert!(revoke_basis(10000, s).is_none());
         }
-        assert!(!revoke_basis(10000, announcement).is_some());
+        assert!(revoke_basis(10000, announcement).is_none());
         assert!(revoke_basis(1, "撤回了一条消息").is_none());
         assert_eq!(
             revoked_sender_hint("已拦截 L 于 18:29 撤回的一条消息").as_deref(),

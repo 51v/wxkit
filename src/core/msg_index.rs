@@ -1,6 +1,7 @@
 use super::{
     accounts::{Db, Scope},
     cache::Stamp,
+    keystore::StoredKey,
     paths,
 };
 use crate::domain::{contact::ContactBook, message, Databases};
@@ -120,16 +121,11 @@ fn indexed_stamps(db: &Connection) -> rusqlite::Result<HashMap<String, String>> 
 fn signature(dbs: &Databases<'_>, shard: &Db) -> Result<String> {
     // 密钥可能被移除，此时源文件的戳仍然不变。
     if let Some(salt) = &shard.salt_hex {
-        let key = dbs
-            .store
-            .keys
-            .get(&shard.rel_path)
-            .filter(|k| &k.salt_hex == salt)
-            .context("密钥缺失或已失效")?;
+        let key = StoredKey::for_salt(dbs.store.keys.get(&shard.rel_path), salt)?;
         ensure!(
             super::sqlcipher::verify_db_key(&shard.abs_path, &key.bytes()?, key.mode)?
                 == Some(key.mode),
-            "密钥已失效"
+            "stale_key: 密钥已失效"
         );
     }
     // 完整戳包含源路径和纳秒精度，避免切换数据根目录或同秒追加时误命中。

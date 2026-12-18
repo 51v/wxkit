@@ -1779,7 +1779,7 @@ impl Cli {
                         ],
                     )
                 } else {
-                    let (state, hint) = key_state(&sources, missing)?;
+                    let (state, hint) = key_state(&sources, rows.len(), missing)?;
                     if matches!(self.command, Command::Status(_)) {
                         return self.print_object(
                             &json!({"wxid":account.wxid,"key_state":state,"next_step":hint,"databases":rows,"coverage":{"total":rows.len(),"readable":rows.len()-missing,"missing_or_stale":missing}}),
@@ -1874,8 +1874,14 @@ impl Cli {
                         store: &refreshed,
                         ..sources
                     },
+                    targets.len(),
                     pending.len(),
                 )?;
+                let hint = if from.is_none() && !reuse_local {
+                    sync_next_step(captured, pending.len(), hint)
+                } else {
+                    hint
+                };
                 self.print(
                     &[json!({"key_state":state,"next_step":hint,
                         "wxid": account.wxid,
@@ -1898,7 +1904,8 @@ impl Cli {
                 )?;
                 ensure!(
                     pending.is_empty(),
-                    "部分目标缺少可验证的密钥，已验证记录已保存。{hint}"
+                    "仍有 {} 个数据库缺少可验证的密钥。{hint}",
+                    pending.len()
                 );
                 Ok(())
             }
@@ -3874,7 +3881,31 @@ fn message_shard_count(dbs: &[Db]) -> usize {
         .count()
 }
 
-fn key_state(sources: &Databases<'_>, missing: usize) -> Result<(&'static str, &'static str)> {
+fn sync_next_step(captured: usize, pending: usize, fallback: &str) -> &str {
+    if pending > 0 && captured == 0 {
+        "本次同步未取得可验证的密钥。请保留脱敏报错，无法仅凭此结果判断登录状态或版本兼容性。"
+    } else {
+        fallback
+    }
+}
+
+#[test]
+fn zero_result_sync_does_not_suggest_repeating_the_same_command() {
+    let hint = sync_next_step(0, 1, "wxkit keys sync");
+    assert!(!hint.contains("keys sync"));
+    assert!(hint.contains("无法仅凭此结果判断"));
+    assert_eq!(sync_next_step(0, 0, ""), "");
+    assert_eq!(sync_next_step(1, 1, "partial"), "partial");
+}
+
+fn key_state(
+    sources: &Databases<'_>,
+    selected: usize,
+    missing: usize,
+) -> Result<(&'static str, &'static str)> {
+    if selected == 0 {
+        return Ok(("no_databases", "当前范围内没有数据库，请确认账号和查询范围"));
+    }
     if missing == 0 {
         return Ok(("ready", ""));
     }

@@ -15,7 +15,11 @@ use tempfile::NamedTempFile;
 static WXKIT_KEY_DUMPER_DYLIB: &[u8] = include_bytes!(env!("WXKIT_KEY_DUMPER_DYLIB_PATH"));
 
 pub fn default_bin() -> PathBuf {
-    PathBuf::from("/Applications/WeChat.app")
+    ["/Applications/WeChat.app", "/Applications/微信.app"]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|path| path.is_dir())
+        .unwrap_or_else(|| PathBuf::from("/Applications/WeChat.app"))
 }
 
 pub fn kvcomm_dirs(data_root: &Path) -> Vec<PathBuf> {

@@ -165,6 +165,38 @@ fn contacts(db: &Connection) -> Result<()> {
 }
 
 #[test]
+fn decrypt_distinguishes_missing_and_stale_keys_and_checks_export() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let rel = "contact/contact.db";
+    f.db(rel, true, contacts)?;
+    let out = f.tmp.path().join("contacts.sqlite");
+    let cmd = ["db", "decrypt", "--db", rel, "--out", out.to_str().unwrap()];
+    let check_failure = |fixture: &Fixture, reason: &str| -> Result<()> {
+        let failed = fixture.run(&cmd)?;
+        assert!(!failed.status.success());
+        let err = String::from_utf8(failed.stderr)?;
+        assert!(err.contains(reason), "{err}");
+        assert!(!err.contains(ACCOUNT));
+        assert!(!out.exists());
+        fixture.assert_readonly()
+    };
+    check_failure(&f, "missing_key")?;
+    f.import()?;
+    f.json(&cmd)?;
+    {
+        let db = Connection::open_with_flags(&out, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let result: String = db.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+        assert_eq!(result, "ok");
+        let count: i64 = db.query_row("SELECT count(*) FROM contact", [], |r| r.get(0))?;
+        assert_eq!(count, 4);
+    }
+    f.assert_readonly()?;
+    fs::remove_file(&out)?;
+    f.db(rel, false, contacts)?;
+    check_failure(&f, "stale_key")
+}
+
+#[test]
 fn contacts_and_sessions_from_encrypted_snapshots() -> Result<()> {
     let mut f = Fixture::new()?;
     f.db("contact/contact.db", true, contacts)?;

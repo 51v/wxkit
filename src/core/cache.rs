@@ -138,9 +138,7 @@ pub fn snapshot(
         let before = Stamp::read(db)?;
         let material = match &before.salt_hex {
             Some(salt) => {
-                let s = stored
-                    .filter(|s| &s.salt_hex == salt)
-                    .context("密钥缺失或已失效")?;
+                let s = StoredKey::for_salt(stored, salt)?;
                 Some((s.bytes()?, s.mode))
             }
             None => None,
@@ -161,7 +159,7 @@ pub fn snapshot(
             if let Some((key, mode)) = &material {
                 ensure!(
                     verify_db_key(&db.abs_path, key, *mode)? == Some(*mode),
-                    "密钥已失效"
+                    "stale_key: 密钥已失效"
                 );
             }
             if Stamp::read(db)? != before {
