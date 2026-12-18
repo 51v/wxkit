@@ -280,6 +280,35 @@ fn incremental_export_recovers_older_ids_once() -> Result<()> {
 }
 
 #[test]
+fn status_separates_short_shards_from_missing_keys() -> Result<()> {
+    let f = Fixture::new()?;
+    let _db = database(&f)?;
+    let dir = f.root.join(ACCOUNT).join("db_storage/message");
+    fs::write(dir.join("message_1.db"), [0; 8])?;
+    fs::write(dir.join("message_2.db"), [1; 4096])?;
+    let account = f.json(&["status", "--scope", "chat"])?;
+    assert_eq!(account["key_state"], "incomplete_header");
+    assert_eq!(account["coverage"]["total"], 3);
+    assert_eq!(account["coverage"]["readable"], 1);
+    assert_eq!(account["coverage"]["missing_or_stale"], 1);
+    assert_eq!(account["coverage"]["incomplete_header"], 1);
+    assert_eq!(account["databases"][1]["status"], "incomplete_header");
+    assert!(!account["next_step"].as_str().unwrap().contains("keys sync"));
+    let single = f.json(&["status", "--db", "message/message_1.db"])?;
+    assert_eq!(single["key_state"], "incomplete_header");
+    assert_eq!(single["coverage"]["readable"], 0);
+    assert_eq!(single["coverage"]["missing_or_stale"], 0);
+    let rows = f.json(&["keys", "status", "--scope", "chat"])?;
+    assert_eq!(rows[1]["status"], "incomplete_header");
+    assert_eq!(rows[0]["key_state"], "incomplete_header");
+    let list = f.json(&["db", "list", "--scope", "chat"])?;
+    assert_eq!(list[0]["status"], "plaintext");
+    assert_eq!(list[1]["status"], "incomplete_header");
+    assert_eq!(list[2]["status"], "missing");
+    Ok(())
+}
+
+#[test]
 fn short_shards_cannot_silently_replace_exports() -> Result<()> {
     let f = Fixture::new()?;
     let _db = database(&f)?;
@@ -299,6 +328,10 @@ fn short_shards_cannot_silently_replace_exports() -> Result<()> {
     let shard = f.root.join(ACCOUNT).join("db_storage/message/message_1.db");
     for size in [0, 8, 1024, 4095] {
         fs::write(&shard, vec![0; size])?;
+        let account = f.json(&["status", "--scope", "chat"])?;
+        assert_eq!(account["key_state"], "incomplete_header");
+        assert_eq!(account["coverage"]["readable"], 1);
+        assert_eq!(account["coverage"]["incomplete_header"], 1);
         let status = f.json(&["messages", "status", "--deep"])?;
         assert_eq!(status["total"], 2);
         assert_eq!(status["failed"], 1);

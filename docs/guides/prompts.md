@@ -36,7 +36,8 @@
 只在本机检查，不上传数据。没经我同意，不要提取、导入或保存密钥，也别让我把密钥贴给你。
 ```
 
-> 先用 `accounts --json` 列出账号，选择后用 `status --wxid <账号目录名> --json` 检查。`ready` 表示所选库已就绪。
+> 先用 `accounts --json` 列出账号，选择后用 `status --wxid <账号目录名> --json` 检查。`ready` 只表示通过数据库首页检查，无法据此判断聊天记录是否完整。
+> 遇到 `no_databases` 时核对账号和范围。遇到 `incomplete_header` 时列出不足一页的数据库，单独说明其他库的检查结果。
 > 仅 `partial_missing_keys` 时，经同意可用 `keys sync --scope <范围> --reuse-local` 离线复用同账号的有效密钥。
 > `first_time_no_keys` 或 `all_keys_expired` 时跳过复用。经授权后用 `keys sync --from <文件.tsv>` 导入，或在支持的平台用 `keys sync` 采集。采集可能访问微信进程，同步后要复查。
 

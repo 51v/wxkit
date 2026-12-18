@@ -169,7 +169,7 @@ fn initialize() -> Value {
         "protocolVersion": PROTOCOL_VERSION,
         "instructions": concat!(
             "wxkit 是为 AI Agent 打造的微信工具箱，提供 39 个本地工具。未指定账号时先用 accounts 列出账号，多账号请用户选择并传 wxid。用 status 检查数据库和密钥状态。",
-            "key_state 只反映本地数据库和密钥的检查结果。no_databases 表示范围内没有数据库。缺少密钥时，不要据此推断微信未登录、版本不兼容或建议降级。",
+            "key_state 只反映数据库首页检查结果。no_databases 表示范围内没有数据库。incomplete_header 表示有数据库不足一页，单独计数。缺少密钥时，不要据此推断微信未登录、版本不兼容或建议降级。",
             "日期默认使用本机时区，可传 tz（CLI 用 --tz）。检查 has_more、truncated、truncated_by_bytes、skipped_shards、shard_errors 和 warnings。用 messages_status 检查哪些消息库可读。朋友圈仅限本机缓存。",
             "经授权用 CLI 运行 wxkit sns media、wxkit sns export --media、wxkit articles fetch、wxkit media decrypt 或 wxkit clean run --execute。",
             "如需配套 Skill，可运行 npx skills add liusheng22/skills --skill wxkit -g"
@@ -879,6 +879,7 @@ mod tests {
         let instructions = reply["result"]["instructions"].as_str().unwrap();
         assert!(instructions.contains(&format!("{} 个本地工具", tools().len())));
         assert!(instructions.contains("no_databases"));
+        assert!(instructions.contains("incomplete_header"));
         assert!(instructions.contains("npx skills add liusheng22/skills --skill wxkit"));
         for year in [1, 999, 9999] {
             assert!(tool_args(

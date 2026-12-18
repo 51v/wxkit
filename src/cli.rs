@@ -1752,17 +1752,30 @@ impl Cli {
             | Command::Keys(Keys::Status(filter))
             | Command::Db(Database::List(filter)) => {
                 let list = matches!(self.command, Command::Db(_));
-                let mut missing = 0;
+                let mut missing = 0usize;
+                let mut incomplete = 0usize;
                 let mut rows = Vec::new();
                 for db in accounts::select(&dbs, filter.scope, filter.db.as_deref())? {
-                    let status = inspect_db_key_status(db, &store)?;
                     let mut row = if list {
                         serde_json::to_value(db)?
                     } else {
                         json!({"rel_path":db.rel_path})
                     };
-                    missing += usize::from(matches!(status, Status::Missing | Status::Stale));
-                    row["status"] = json!(status);
+                    row["status"] = match inspect_db_key_status(db, &store) {
+                        Ok(status) => {
+                            missing +=
+                                usize::from(matches!(status, Status::Missing | Status::Stale));
+                            json!(status)
+                        }
+                        Err(e)
+                            if e.downcast_ref::<io::Error>()
+                                .is_some_and(|err| err.kind() == io::ErrorKind::UnexpectedEof) =>
+                        {
+                            incomplete += 1;
+                            json!("incomplete_header")
+                        }
+                        Err(e) => return Err(e),
+                    };
                     rows.push(row);
                 }
                 if list {
@@ -1779,11 +1792,23 @@ impl Cli {
                         ],
                     )
                 } else {
-                    let (state, hint) = key_state(&sources, rows.len(), missing)?;
+                    let (state, hint) = if incomplete > 0 {
+                        (
+                            "incomplete_header",
+                            "有数据库不足一页，无法检查密钥。请核对数据库文件和查询范围。",
+                        )
+                    } else {
+                        key_state(&sources, rows.len(), missing)?
+                    };
                     if matches!(self.command, Command::Status(_)) {
-                        return self.print_object(
-                            &json!({"wxid":account.wxid,"key_state":state,"next_step":hint,"databases":rows,"coverage":{"total":rows.len(),"readable":rows.len()-missing,"missing_or_stale":missing}}),
-                        );
+                        return self.print_object(&json!({
+                            "wxid": account.wxid, "key_state": state, "next_step": hint,
+                            "databases": rows,
+                            "coverage": {
+                                "total": rows.len(), "readable": rows.len() - missing - incomplete,
+                                "missing_or_stale": missing, "incomplete_header": incomplete
+                            }
+                        }));
                     }
                     for row in &mut rows {
                         row["key_state"] = json!(state);
