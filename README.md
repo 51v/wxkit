@@ -90,7 +90,7 @@ MCP 服务启动时会在本机预先生成聊天数据库的明文副本，以�
 | 空间清理 | 哪三个群的视频最占空间？先列出文件和大小，别移动或删除。 |
 | 年度报告 | 今年我和谁聊得最多？做一份离线年报，配上我常发的表情包，只用本机图片。 |
 
-[更多场景与提示词](docs/guides/prompts.md)
+[更多场景与提示词](docs/guides/prompts.md) · **[🎨 微信年度报告在线体验（9 套模板）](docs/guides/annual-report-examples.md)** <img src="docs/assets/new.svg" alt="新增" width="46" height="18" align="absmiddle">
 
 ## 安全与隐私
 

@@ -30,6 +30,7 @@ Use `wxkit accounts --json` first. If the list is empty, check the data director
 - [Compatibility and risk matrix](https://liusheng22.github.io/wxkit/guides/compatibility-and-risk.md): verified WeChat builds, limitations, operational risk
 - [FAQ and comparisons](https://liusheng22.github.io/wxkit/faq.html): common questions and how wxkit differs from other tools
 - [Scenario prompts](https://liusheng22.github.io/wxkit/guides/prompts.md): copy-paste prompts for AI agents
+- [Annual report template examples](https://github.com/liusheng22/wxkit/blob/main/docs/guides/annual-report-examples.md): offline HTML demos and posters with demonstration data
 - [Security and threat model](https://github.com/liusheng22/wxkit/blob/main/SECURITY.md)
 - [Changelog](https://github.com/liusheng22/wxkit/blob/main/CHANGELOG.md)
 - [MCP Registry entry](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.liusheng22/wxkit) (`io.github.liusheng22/wxkit`)

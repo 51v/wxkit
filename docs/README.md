@@ -8,6 +8,7 @@
 | --- | --- |
 | 安装 CLI、配置 MCP 或 Skill | [安装与 Agent 接入](../README.md#安装与-agent-接入) |
 | 让 Agent 查聊天、做简报或盘点空间 | [按场景选择提示词](guides/prompts.md) |
+| 微信年度分析报告模板 | [在线样例](guides/annual-report-examples.md) <img src="assets/new.svg" alt="新增" width="46" height="18" align="absmiddle"> |
 | 判断本机数据能否读取、哪些操作有风险 | [微信版本兼容性与操作风险](guides/compatibility-and-risk.md) |
 | 了解明文缓存、联网范围和清理恢复 | [安全与隐私](../SECURITY.md) |
 | 交流用法或反馈问题 | [Telegram 交流群](https://t.me/wxkit_community) · [GitHub Issues](https://github.com/liusheng22/wxkit/issues) |
