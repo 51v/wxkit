@@ -16,8 +16,37 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
+    env:
+      # 配置了带 workflow 权限的 PAT 后走完整同步；否则只同步代码，保留本 fork 的 .github/workflows
+      HAS_SYNC_TOKEN: ${{ secrets.SYNC_TOKEN != '' }}
     steps:
-      - name: Sync fork with upstream via GitHub API
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh repo sync 51v/wxkit --branch main
+      - name: Checkout fork
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN || github.token }}
+
+      - name: Sync with upstream
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/liusheng22/wxkit.git
+          git fetch upstream
+          git checkout main
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "Already up to date with upstream/main."
+            exit 0
+          fi
+          if [ "$HAS_SYNC_TOKEN" = "true" ]; then
+            echo "SYNC_TOKEN configured: doing a full merge, including upstream workflow changes."
+            git merge --no-edit upstream/main
+          else
+            echo "No SYNC_TOKEN secret: merging upstream code while keeping this fork's .github/workflows."
+            echo "GitHub's GITHUB_TOKEN cannot modify workflow files; set a SYNC_TOKEN secret with workflow permission for full sync."
+            git merge --no-commit --no-ff upstream/main
+            git restore --source=HEAD --staged --worktree -- .github/workflows
+            git commit --allow-empty -m "Merge upstream main (keeping fork workflows)"
+          fi
+          git push origin main
