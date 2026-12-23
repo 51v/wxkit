@@ -1,10 +1,11 @@
 [package]
 name = "wxkit"
-version = "0.9.0"
+version = "0.10.1"
+exclude = ["/.artideck/"]
 edition = "2021"
 rust-version = "1.89"
 license = "MIT"
-description = "WeChat 4.x CLI and MCP with local read-only queries by default, Moments, media decryption and reports. Opt in to downloads, webhooks, HTTP serving or quarantine cleanup."
+description = "WeChat toolkit for AI agents. Search and export chats, analyze activity and manage disk space with a local CLI and MCP server."
 repository = "https://github.com/liusheng22/wxkit"
 homepage = "https://liusheng22.github.io/wxkit/"
 readme = "README.en.md"

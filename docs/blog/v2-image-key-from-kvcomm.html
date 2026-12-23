@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>微信 4.x V2 图片密钥：从本机 kvcomm 离线算出来</title>
+<title>从本机 kvcomm 离线派生微信 V2 图片密钥</title>
 <style>
   :root{
     --ink:#1a1d21; --paper:#fcfcf9; --muted:#6b7280; --rule:#d8d5cc; --accent:#0f62fe;
@@ -83,8 +83,8 @@
 
 <header class="article" data-od-id="headline">
   <div class="eyebrow">技术笔记</div>
-  <h1>微信 4.x V2 图片密钥：从本机 kvcomm 离线算出来</h1>
-  <p class="deck">2025 年 8 月之后，微信的图片 .dat 换成了 AES-128-ECB 加 XOR 的混合格式。密钥不在文件里，也不在数据库口令里。0.9.0 找到了一条不碰微信进程的路径。</p>
+  <h1>从本机 kvcomm 离线派生微信 V2 图片密钥</h1>
+  <p class="deck">有些聊天图片还在电脑上，导出后却打不开。本文介绍 wxkit 如何用本机已有的缓存记录读取 V2 图片，以及怎样判断图片是否解码成功。</p>
   <div class="byline">刘胜 · 傍晚写 Rust CLI 工具 · 2026年12月</div>
 </header>
 <div class="hero" data-od-id="hero">
@@ -109,15 +109,14 @@ V2 的文件头很好认：前 6 字节是 <code>07 08 56 32 08 07</code>，接�
 <p>XOR 尾段的密钥可以从图片尾部推出来：JPEG 以 <code>FF D9</code> 结尾，最后两字节一异或就知道密钥。
 真正的麻烦是 AES 段的那把 16 字节密钥。</p>
 
-<h2>为什么不能从数据库口令推出来</h2>
+<h2>用数据库口令验证图片密钥的尝试</h2>
 
 <p>我最开始的假设是：图片密钥和数据库密钥同源。于是拿本机已捕获的数据库口令试了一批常见的派生：
 MD5、SHA-256 截断、十六进制字符串本身、口令前 16 字节……全部对不上。
 又扫了账号目录下两万多个配置文件，把里面所有 16 位和 32 位的字母数字串当候选试了一遍，也是零命中。
-这说明这把钥匙和数据库口令没有可推导的关系，它只留在进程内存里。</p>
+这些尝试都没找到能解开样本图片的密钥，还需要检查其他本机缓存。</p>
 
-<p>去进程内存里翻密钥当然可行，Windows 上的同类工具就是这么做的。但那意味着要 attach 微信进程，
-对普通用户来说既不好用，也有无法量化的账号风险。</p>
+<p>直接访问微信进程可能触发客户端的安全检查。下面的方法只用本机缓存和图片样本。</p>
 
 <h2>kvcomm 里的 code</h2>
 
@@ -159,8 +158,7 @@ $ wxkit media key clear             # 清除本账号记录</pre>
 <li>图片密钥和数据库密钥是两套东西，<code>keys sync</code> 不会顺带拿到它。</li>
 </ul>
 
-<p>同一版里还发了朋友圈读取、年度报告离线 HTML、撤回审计和 38 个 MCP 工具。
-完整变更见 <a href="https://github.com/liusheng22/wxkit/releases/tag/v0.9.0">v0.9.0 Release</a>。</p>
+<p>这项功能随 <a href="https://github.com/liusheng22/wxkit/releases/tag/v0.9.0">wxkit v0.9.0</a> 发布。要把图片和消息一起保存，可参阅<a href="wechat-4x-export-chats.html">聊天记录导出教程</a>。</p>
 
 </main>
 
@@ -171,7 +169,7 @@ $ wxkit media key clear             # 清除本账号记录</pre>
       <div class="thumb"></div><b>数据库密钥怎么抓</b>
       <span>三平台路径、失败模式和校验。</span></a>
     <a class="card" href="https://liusheng22.github.io/wxkit/blog/wechat-4x-local-database-format.html">
-      <div class="thumb"></div><b>4.x 数据库格式</b>
+      <div class="thumb"></div><b>微信本地数据库格式</b>
       <span>页布局、WAL、分片、zstd、FTS。</span></a>
     <a class="card" href="https://liusheng22.github.io/wxkit/blog/mapping-media-files-to-chats.html">
       <div class="thumb"></div><b>媒体文件怎么归属到会话</b>

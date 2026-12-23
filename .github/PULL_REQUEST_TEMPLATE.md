@@ -12,8 +12,8 @@
 
 - [ ] 不新增对 `db_storage/**`、`Backup/**`、密钥与配置的写路径
 - [ ] 清理候选仍限于白名单前缀（`msg/*`、`cache/`、`temp/`、`business/`）
-- [ ] 路径围栏（resolve / safe_component）未被绕过
-- [ ] 新行为有测试覆盖（含平台差异断言的 cfg 门控）
+- [ ] 已检查实际路径和文件名，确保输出不会写入微信数据目录
+- [ ] 已为新行为添加测试，平台专属断言使用相应的 `#[cfg]` 条件
 
 ## 验证
 
@@ -23,5 +23,5 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-- [ ] 本地全绿；若改动涉及 windows/linux 专属代码，已用 scratch crate 本地验证或说明依赖 CI
+- [ ] 本地检查通过。涉及 Windows 或 Linux 专属代码时，已说明验证平台和仍需 CI 验证的部分
 - [ ] JSON 输出契约如有变更，已在 [skill 仓库命令参考](https://github.com/liusheng22/skills/tree/main/skills/wxkit) 同步，并在 CHANGELOG 注明

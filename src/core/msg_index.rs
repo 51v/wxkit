@@ -1,6 +1,7 @@
 use super::{
     accounts::{Db, Scope},
     cache::Stamp,
+    keystore::StoredKey,
     paths,
 };
 use crate::domain::{contact::ContactBook, message, Databases};
@@ -120,21 +121,16 @@ fn indexed_stamps(db: &Connection) -> rusqlite::Result<HashMap<String, String>> 
 fn signature(dbs: &Databases<'_>, shard: &Db) -> Result<String> {
     // 密钥可能被移除，此时源文件的戳仍然不变。
     if let Some(salt) = &shard.salt_hex {
-        let key = dbs
-            .store
-            .keys
-            .get(&shard.rel_path)
-            .filter(|k| &k.salt_hex == salt)
-            .context("密钥缺失或已失效")?;
+        let key = StoredKey::for_salt(dbs.store.keys.get(&shard.rel_path), salt)?;
         ensure!(
             super::sqlcipher::verify_db_key(&shard.abs_path, &key.bytes()?, key.mode)?
                 == Some(key.mode),
-            "密钥已失效"
+            "stale_key: 密钥已失效"
         );
     }
     // 完整戳包含源路径和纳秒精度，避免切换数据根目录或同秒追加时误命中。
-    // 旧索引对 10000 的撤回匹配过宽，按新规则重建分片。
-    Ok(serde_json::to_string(&("rich-v3", Stamp::read(shard)?))?)
+    // 视频号和小程序的可搜索字段已更新，旧索引按分片重建。
+    Ok(serde_json::to_string(&("rich-v4", Stamp::read(shard)?))?)
 }
 
 fn status(db: &Connection, path: &Path) -> Result<Value> {
@@ -217,7 +213,7 @@ pub fn run(dbs: &Databases<'_>, cmd: &Command) -> Result<Value> {
 
 pub struct Index {
     pub db: Connection,
-    pub skipped_shards: Vec<String>,
+    pub coverage: message::Coverage,
     _lock: fs::File,
     summary: Value,
 }
@@ -253,30 +249,67 @@ pub fn candidates(
     dbs: &Databases<'_>,
     book: &ContactBook,
     keyword: &str,
+    since: Option<i64>,
+    until: Option<i64>,
 ) -> Result<Option<Candidates>> {
     let path = index_path(dbs)?;
-    if !path.try_exists()?
-        || !crate::domain::open_readonly(&path)?.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='messages_fts')",
-            [],
-            |r| r.get::<_, bool>(0),
-        )?
-    {
+    if !path.try_exists()? {
         return Ok(None);
     }
+    // 读锁内核对所有分片，包括删除和密钥失效。命中时不进入建表和写事务。
+    let (path, lock) = locked(dbs)?;
+    let db = crate::domain::open_readonly(&path)?;
+    if !db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='messages_fts')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Ok(None);
+    }
+    let stamps = indexed_stamps(&db)?;
+    let fresh = stamps.len() == message_shards(dbs.dbs).count()
+        && message_shards(dbs.dbs).all(|s| {
+            stamps
+                .get(&s.rel_path)
+                .is_some_and(|old| signature(dbs, s).is_ok_and(|now| &now == old))
+        });
+    if fresh {
+        return search_candidates(&db, keyword, since, until).map(Some);
+    }
+    drop(db);
+    drop(lock);
     let index = sync(dbs, book, false, false)?;
-    if !index.skipped_shards.is_empty() {
+    if !index.coverage.is_empty() {
         return Ok(None);
     }
-    let mut stmt=index.db.prepare("SELECT source_shard,chat_username,local_id FROM messages_fts JOIN messages ON messages.id=messages_fts.rowid WHERE messages_fts MATCH ?")?;
+    search_candidates(&index.db, keyword, since, until).map(Some)
+}
+
+fn search_candidates(
+    db: &Connection,
+    keyword: &str,
+    since: Option<i64>,
+    until: Option<i64>,
+) -> Result<Candidates> {
+    let mut stmt=db.prepare("SELECT source_shard,chat_username,local_id FROM messages_fts JOIN messages ON messages.id=messages_fts.rowid WHERE messages_fts MATCH ? AND create_time BETWEEN ? AND ?")?;
     let phrase = tokens(&keyword.chars().take(64).collect::<String>());
-    let mut rows = stmt.query([format!("grams:\"{phrase}\"")])?;
+    let mut rows = stmt.query(params![
+        format!("grams:\"{phrase}\""),
+        since.unwrap_or(i64::MIN),
+        until.unwrap_or(i64::MAX)
+    ])?;
     let mut hits = Candidates::new();
+    let mut tables = HashMap::new();
     while let Some(r) = rows.next()? {
         let id: String = r.get(1)?;
         hits.entry(r.get(0)?)
             .or_default()
-            .entry(message::table_name(&id))
+            .entry(
+                tables
+                    .entry(id.clone())
+                    .or_insert_with(|| message::table_name(&id))
+                    .clone(),
+            )
             .or_default()
             .push(r.get(2)?);
         if id.starts_with("Msg_") {
@@ -287,7 +320,7 @@ pub fn candidates(
                 .push(r.get(2)?);
         }
     }
-    Ok(Some(hits))
+    Ok(hits)
 }
 
 fn remove(db: &Connection, rel: &str, fts: bool) -> Result<()> {
@@ -338,7 +371,7 @@ pub fn sync(
     }
     let mut old = indexed_stamps(&tx)?;
     let (mut rebuilt, mut skipped) = (0, 0);
-    let mut unreadable = Vec::new();
+    let mut unreadable = message::Coverage::default();
     let total = message_shards(dbs.dbs).count();
     for (i, shard) in message_shards(dbs.dbs).enumerate() {
         eprintln!("[{}/{total}] 索引 {} ...", i + 1, shard.rel_path);
@@ -349,7 +382,7 @@ pub fn sync(
             Err(err) => {
                 eprintln!("警告：跳过分片 {rel}：{err:#}");
                 remove(&tx, rel, fts)?;
-                unreadable.push(rel);
+                unreadable.push(message::ShardError::classify(dbs, shard, false, &err));
                 continue;
             }
         };
@@ -377,7 +410,7 @@ pub fn sync(
                     batch.prepare("INSERT INTO messages_fts(rowid,content,grams) VALUES(?,?,?)")
                 })
                 .transpose()?;
-            message::visit_shards(&scoped, book, |s| {
+            message::scan_shards(&scoped, book, |s| {
                 s.each(&[], None, None, &[], |m| {
                     let packed = (i64::from(m.sub_type) << 32) | i64::from(m.base_type);
                     if let Err(err) = insert
@@ -409,7 +442,7 @@ pub fn sync(
                             Ok(())
                         })
                     {
-                        // visit_shards 会将回调错误归为不可读，保留索引写入错误交给外层。
+                        // 保留索引写入错误交给外层，避免误报为分片读取失败。
                         write_error = Some(err);
                         anyhow::bail!("写入消息索引失败");
                     }
@@ -421,13 +454,19 @@ pub fn sync(
         if let Some(err) = write_error {
             return Err(err.into());
         }
-        if scan.is_err() || !signature(dbs, shard).is_ok_and(|s| s == stamp) {
-            if scan.is_ok() {
-                eprintln!("警告：跳过分片 {rel}：索引期间分片发生变化或不可读");
-            }
+        let failure = scan.1.shard_errors.into_iter().next().or_else(|| {
+            let err = match signature(dbs, shard) {
+                Ok(s) if s == stamp => return None,
+                Ok(_) => crate::core::cache::SourceChanged.into(),
+                Err(err) => err,
+            };
+            eprintln!("警告：跳过分片 {rel}：索引期间分片发生变化或不可读");
+            Some(message::ShardError::classify(dbs, shard, false, &err))
+        });
+        if let Some(error) = failure {
             // 保存点默认回滚，显式结束以传播回滚错误。
             batch.finish()?;
-            unreadable.push(rel);
+            unreadable.push(error);
             continue;
         }
         batch.commit()?;
@@ -459,10 +498,11 @@ pub fn sync(
     summary["rebuilt_shards"] = json!(rebuilt);
     summary["skipped_shards"] = json!(skipped);
     summary["removed_shards"] = json!(old.len());
-    summary["unreadable_shards"] = json!(unreadable);
+    summary["unreadable_shards"] = json!(unreadable.skipped_shards);
+    summary["shard_errors"] = json!(unreadable.shard_errors);
     Ok(Index {
         db,
-        skipped_shards: unreadable.into_iter().cloned().collect(),
+        coverage: unreadable,
         _lock: lock,
         summary,
     })
@@ -570,7 +610,7 @@ mod tests {
         let book = ContactBook::default();
         let (notices, skipped) =
             message::revoked(&dbs, &book, &[], None, None, 10, 0, 0, false, false)?;
-        assert_eq!(skipped, [ENCRYPTED]);
+        assert_eq!(skipped.skipped_shards, [ENCRYPTED]);
         assert_eq!(notices.len(), 1);
         assert_eq!(notices[0].local_id, 42);
 

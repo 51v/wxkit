@@ -85,10 +85,7 @@
   <div class="eyebrow">Reverse engineering</div>
   <h1>No chat column anywhere: mapping WeChat's media files back to their
   conversations</h1>
-  <p class="deck">36,000 videos, organized by month and a hash that no table
-  explains. The mapping existed in a 416MB database whose most interesting
-  column was a protobuf blob. This is how the join was found, and how far it
-  gets.</p>
+  <p class="deck">Which conversations account for 36,000 videos? WeChat grouped the files by month. I found the link to each chat in a separate 416 MB database. Here’s how I checked those matches and counted the files I could not place.</p>
   <div class="byline">Liu Sheng · writes CLI tools in Rust · December 2026</div>
 </header>
 
@@ -117,7 +114,7 @@ broke, and reporting the hit rates as they are instead of as I wished them.
 The working implementation is in <a
 href="https://github.com/liusheng22/wxkit">wxkit</a>; the raw notes are in the
 repository's <a
-href="https://github.com/liusheng22/wxkit/blob/main/docs/media-mapping.md">mapping
+href="https://github.com/liusheng22/wxkit/blob/main/docs/development/media-mapping.md">mapping
 doc</a>.</p>
 
 <h2>The dead ends, first</h2>
@@ -252,7 +249,7 @@ anywhere, or only in the app binary?</li>
 <p>If you have answered any of these, the issues on <a
 href="https://github.com/liusheng22/wxkit">the repository</a> are open. The
 full field-by-field notes live in the repository's <a
-href="https://github.com/liusheng22/wxkit/blob/main/docs/media-mapping.md">media
+href="https://github.com/liusheng22/wxkit/blob/main/docs/development/media-mapping.md">media
 mapping doc</a>, and the first post in this series covers <a
 href="https://liusheng22.github.io/wxkit/blog/reverse-engineering-wechat-local-db.html">the
 build as a whole</a>.</p>

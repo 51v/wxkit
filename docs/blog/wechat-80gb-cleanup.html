@@ -84,32 +84,26 @@
 <header class="article" data-od-id="headline">
   <div class="eyebrow">实用教程</div>
   <h1>微信占了 80GB：先盘点，再清理，隔离后可还原</h1>
-  <p class="deck">清缓存最怕的不是清不掉，而是清完聊天记录里的图片全变叹号。这篇文章讲怎么先看清楚每一 GB 是什么，再做一次可以回滚的清理。</p>
+  <p class="deck">哪些群的视频最占空间？哪些缩略图还有原图？先用 wxkit 查清楚，再决定要移走哪些文件。</p>
   <div class="byline">刘胜 · 傍晚写 Rust CLI 工具 · 2026年12月</div>
 </header>
 <div class="hero" data-od-id="hero">
-<pre>$ wxkit storage summary
-  总占用 83.7 GB（1,042,376 个文件）
-  cache 2.1 GB · temp 0.6 GB · 缩略图 6.3 GB · 视频封面 1.1 GB
-  建议清理（只读预览）→ 预计回收后可释放 12.4 GB</pre>
+<pre>$ wxkit storage summary --media-only
+$ wxkit clean plan --kind cache,temp --details</pre>
 </div>
-<p class="figcap">先盘点，再动手。盘点和预览只读，执行前请核对范围。</p>
+<p class="figcap">先查媒体占用，再预览可清理的缓存与临时文件。这两条命令都不会移动文件。</p>
 
 <main data-od-id="body">
 
-<p>微信用久了占掉几十 GB 是常态：媒体在库里存一份，缓存目录再存一份，
-缩略图、封面、迁移残留各占一块。市面上清「微信缓存」的工具基本都是把
-整个 Media 目录一锅端——后果是打开聊天记录时图片全变成叹号，甚至聊天
-数据库本身被误伤。这篇文章讲一个稳妥的做法：先弄清每一 GB 是什么，
-再决定清什么，清理本身可撤销。</p>
+<p>可以先让 Agent 查“最近哪些群的视频占用增长最多？先给我看清单，不要移动文件。”如果没有之前的记录，就先查看当前占用并保存一份盘点结果，供下次比较。</p>
 
-<h2>第一步：搞清楚 80GB 里都有什么</h2>
+<h2>第一步，查看各类文件占用的空间</h2>
 
 <figure><pre>$ wxkit storage summary --media-only   # 只扫媒体，不读数据库
 $ wxkit storage chats --top 20         # 每个会话占了多少
 $ wxkit storage files --min-size 100M --ext mp4 --limit 50</pre></figure>
 
-<p>4.x 的目录里，<code>db_storage</code> 是聊天数据库（绝对不能动），
+<p>微信数据目录里，<code>db_storage</code> 是聊天数据库（绝对不能动），
 <code>msg/attach</code> 是图片原件，<code>msg/video</code> 是视频，
 <code>cache</code> 和 <code>temp</code> 是缓存和临时文件，<code>msg/migrate</code> 是版本迁移残留。
 盘点列出各类文件的大小和数量。Windows 暂不支持硬链接去重。</p>
@@ -118,32 +112,27 @@ $ wxkit storage files --min-size 100M --ext mp4 --limit 50</pre></figure>
 
 <table>
 <tr><th>类别</th><th>判断</th></tr>
-<tr><td>cache / temp / migrate</td><td>cache 和 temp 属于建议集。migrate 需限定范围并单独核对</td></tr>
-<tr><td>缩略图（thumb）</td><td>仅当本地存在原件或高清版时才清，默认校验</td></tr>
-<tr><td>图片原件（img-orig）</td><td>谨慎——清了聊天里的图就没了</td></tr>
-<tr><td>db_storage / 密钥 / 配置</td><td>永不进入候选，代码层面禁止</td></tr>
+<tr><td>缓存与临时文件</td><td>先预览 cache 和 temp。迁移目录 migrate 需要单独核对</td></tr>
+<tr><td>缩略图（thumb）</td><td>清理前确认本机还有原件或高清版</td></tr>
+<tr><td>图片原件（img-orig）</td><td>移走后，微信可能无法再显示原图</td></tr>
+<tr><td>db_storage / 密钥 / 配置</td><td>wxkit 不会清理这些文件</td></tr>
 </table>
 
-<div class="pull"><p>清理的唯一入口是隔离区：文件先移动到微信目录外的隔离区，
-同卷移动不会立即释放磁盘空间。回收前可按清单还原。执行 <code>clean gc --force</code> 物理删除后才可能腾出空间，届时无法回滚。</p></div>
+<div class="pull"><p>清理时，文件会先移到微信目录外的隔离区。
+同卷移动不会立即释放磁盘空间。回收前可按清单还原。执行 <code>clean gc --force</code> 永久删除后才可能腾出空间，届时无法还原。</p></div>
 
-<h2>第三步：预览 → 执行 → 确认</h2>
-
-<figure><pre>$ wxkit clean plan --kind cache,temp --details
-$ wxkit clean run --kind cache,temp --execute --yes   # 移入隔离区（不是删除）
-$ wxkit clean verify --batch &lt;批次&gt;
-$ wxkit clean restore --batch &lt;批次&gt;   # 后悔了一键放回原位</pre></figure>
+<h2>第三步，先看清单再决定</h2>
+<figure><pre>$ wxkit clean plan --kind cache,temp --details</pre></figure>
+<p>确认范围并完全退出微信后，才执行下面的移动操作。请保存返回的批次号。</p>
+<figure><pre>$ wxkit clean run --kind cache,temp --execute --yes</pre></figure>
+<p>用 <code>clean verify</code> 检查文件是否移入隔离区。如果想把文件放回原处，再使用 <code>clean restore</code>。</p>
+<figure><pre>$ wxkit clean verify --batch &lt;批次号&gt;
+$ wxkit clean restore --batch &lt;批次号&gt;</pre></figure>
 
 <p>预览和执行都只选 <code>cache,temp</code>。执行前须完全退出微信。默认跳过最近 24 小时修改的文件，Windows 上共享硬链接保护暂不生效。交互模式超过 20 GiB 或 20 万个文件时要二次确认，即使传入 <code>--yes</code> 也会询问。非交互模式使用 <code>--yes</code> 即可确认，包括超大批次。</p>
 
-<p>本机实测：83.7GB 的目录里，cache + temp 就有 2.1GB，
-缩略图 + 视频封面约 7GB，而这些都不影响聊天内容本身。</p>
-
-<h2>为什么不用系统自带的「清理缓存」</h2>
-
-<p>微信自带的清理按钮一次只能清整个分类，粒度太粗；第三方清理工具大多
-按文件名匹配，容易误伤。离线工具的优势是能读库：知道每个文件属于哪个
-会话、是否还有原件、是否被共享——判断依据从「猜」变成「查」。</p>
+<h2>为什么有的文件找不到对应的聊天？</h2>
+<p>部分视频和文件按月份保存，文件夹名称里没有联系人或群名。wxkit 会根据本机记录查找来源。找不到明确对应关系时，不要只凭文件名决定是否清理。详见<a href="https://github.com/liusheng22/wxkit/blob/main/docs/development/media-mapping.md">媒体文件与会话的对应关系</a>。</p>
 
 <p>工具开源在 <a href="https://github.com/liusheng22/wxkit">github.com/liusheng22/wxkit</a>，
 格式逆向的细节见
@@ -155,7 +144,7 @@ $ wxkit clean restore --batch &lt;批次&gt;   # 后悔了一键放回原位</pr
   <h3>相关</h3>
   <div class="cards">
     <a class="card" href="https://liusheng22.github.io/wxkit/blog/wechat-4x-export-chats.html">
-      <div class="thumb"></div><b>4.x 聊天记录导出</b>
+      <div class="thumb"></div><b>微信聊天记录导出</b>
       <span>不降级、不上传、一条命令。</span></a>
     <a class="card" href="https://liusheng22.github.io/wxkit/blog/mapping-media-files-to-chats.html">
       <div class="thumb"></div><b>媒体与会话归属</b>
@@ -180,7 +169,7 @@ $ wxkit clean restore --batch &lt;批次&gt;   # 后悔了一键放回原位</pr
     <a class="card" href="https://liusheng22.github.io/wxkit/blog/mapping-media-files-to-chats.html">
       <div class="thumb"></div><b>3. Mapping media files to chats</b>
       <span>The protobuf index nobody documented.</span></a>
-    <a class="card" href="https://github.com/liusheng22/wxkit/blob/main/docs/media-mapping.md">
+    <a class="card" href="https://github.com/liusheng22/wxkit/blob/main/docs/development/media-mapping.md">
       <div class="thumb"></div><b>Mapping doc</b>
       <span>Field-by-field notes with hit rates.</span></a>
   </div>

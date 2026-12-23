@@ -198,7 +198,39 @@ fn sqlcipher_wal_page_number_is_authenticated() -> Result<()> {
     let swapped = wal_file(false, &[(2, 2, frames[..SIZE].to_vec())]);
     assert!(sqlcipher::decrypt_db_bytes(&encrypted, &swapped, Some((&KEY, KeyMode::Raw))).is_err());
     let zero = wal_file(false, &[(2, 2, vec![0; SIZE])]);
-    assert!(sqlcipher::decrypt_db_bytes(&encrypted, &zero, Some((&KEY, KeyMode::Raw))).is_err());
+    let error =
+        sqlcipher::decrypt_db_bytes(&encrypted, &zero, Some((&KEY, KeyMode::Raw))).unwrap_err();
+    assert!(error.is::<sqlcipher::WalReplayError>());
+    assert_eq!(
+        error.downcast_ref::<sqlcipher::PageAuthError>().unwrap().0,
+        2
+    );
+    Ok(())
+}
+
+#[test]
+fn sqlcipher_wal_allows_preallocated_db_size_after() -> Result<()> {
+    let mut base = [plain_image(1), plain_image(2)].concat();
+    base[28..32].copy_from_slice(&2u32.to_be_bytes());
+    let mut encrypted = encrypt(&base, [7; 16], KeyMode::Raw);
+    encrypted.resize(10 * SIZE, 0);
+
+    let page2 = plain_image(9);
+    let frames = encrypt(
+        &[plain_image(1), page2.clone()].concat(),
+        [7; 16],
+        KeyMode::Raw,
+    );
+    let log = wal_file(false, &[(2, 10, frames[SIZE..].to_vec())]);
+
+    let out = sqlcipher::decrypt_db_bytes(&encrypted, &log, Some((&KEY, KeyMode::Raw)))?;
+    assert_eq!(out.len(), 10 * SIZE);
+    assert_eq!(out[..SIZE], base[..SIZE]);
+    assert_eq!(out[SIZE..2 * SIZE], page2);
+    assert!(out[2 * SIZE..].iter().all(|&b| b == 0));
+
+    let bogus = wal_file(false, &[(2, 100, frames[SIZE..].to_vec())]);
+    assert!(sqlcipher::decrypt_db_bytes(&encrypted, &bogus, Some((&KEY, KeyMode::Raw))).is_err());
     Ok(())
 }
 

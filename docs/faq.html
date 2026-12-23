@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wxkit 常见问题与工具对比</title>
+<meta name="description" content="wxkit 常见问题：支持哪些微信版本、会不会封号、清理是否可恢复、年度报告怎么生成，以及和 WeFlow、PyWxDump、chatlog 等工具的区别。">
+<style>
+  :root { color-scheme: light dark; --fg:#1c1c1e; --muted:#5c6370; --bg:#fffdf8; --line:#e6dfd2; --accent:#8a4b16; }
+  @media (prefers-color-scheme: dark) { :root { --fg:#ece6dc; --muted:#aaa397; --bg:#171614; --line:#35312b; --accent:#e2a36b; } }
+  body { font:16px/1.7 Georgia, "Noto Serif SC", serif; color:var(--fg); background:var(--bg); max-width:820px; margin:40px auto; padding:0 24px 64px; }
+  h1 { font-size:2rem; line-height:1.25; margin:0 0 .4em; }
+  h2 { font-size:1.3rem; margin:2.2em 0 .6em; padding-bottom:.25em; border-bottom:1px solid var(--line); }
+  h3 { font-size:1.05rem; margin:1.4em 0 .3em; }
+  p, li { color:var(--fg); }
+  .lead, footer, .meta { color:var(--muted); }
+  a { color:var(--accent); }
+  code { font: .9em/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background:color-mix(in srgb, var(--line) 45%, transparent); padding:.1em .35em; border-radius:4px; }
+  pre { background:color-mix(in srgb, var(--line) 45%, transparent); padding:14px 16px; border-radius:8px; overflow:auto; }
+  pre code { background:none; padding:0; }
+  table { width:100%; border-collapse:collapse; margin:1rem 0; font-size:.94rem; }
+  th, td { text-align:left; vertical-align:top; padding:8px 10px; border-bottom:1px solid var(--line); }
+  th { font-weight:600; }
+  .note { border-left:3px solid var(--accent); padding:.5em 1em; background:color-mix(in srgb, var(--line) 28%, transparent); margin:1em 0; }
+  nav a { margin-right:1em; }
+  @media (max-width:640px) { body { margin:24px auto; padding:0 18px 48px; } table { display:block; overflow-x:auto; } }
+</style>
+<body>
+<nav class="meta"><a href="./">文档与博客首页</a><a href="https://github.com/liusheng22/wxkit">GitHub 仓库</a><a href="llms.txt">llms.txt</a></nav>
+
+<h1>wxkit 常见问题与工具对比</h1>
+<p class="lead">了解 wxkit 能读取哪些本地数据、哪些操作会接触微信进程，以及如何恢复隔离的文件。</p>
+
+<h2 id="what">wxkit 是什么？</h2>
+<p>wxkit 是为 AI Agent 打造的微信工具箱。你可以让 AI 助手跨群搜索消息、整理未读简报或生成年度报告，也可以直接用命令行把聊天和图片存成离线网页，查看哪些群的文件最占空间。</p>
+<p>查询在本机完成，不会替你发微信消息。助手可能把查询结果发送给模型服务。下载媒体、推送消息到 Webhook、启动 HTTP 服务和移动文件都需要单独启用。</p>
+
+<h2 id="official-report">这是微信官方的年度报告吗？</h2>
+<p>wxkit 是独立开源项目。报告根据这台电脑能读取的聊天记录生成，手机上独有的消息不会计入。</p>
+
+<h2 id="versions">支持哪些微信版本和系统？</h2>
+<ul>
+  <li><strong>macOS</strong>：已验证微信 4.1.9（build 268599）的离线查询、V2 图片密钥离线派生、朋友圈图片和 MP4 下载导出、聊天与语音导出、报表和 HTTP 查询；另有 4.x 实机账号盘点与媒体归因记录（未记录具体构建号）。部分媒体下载会失败，真实语音转写未验证。</li>
+  <li><strong>Windows / Linux</strong>：已实现平台适配和同一套离线读取/盘点逻辑，但暂无可列出的具体客户端实测版本；进程权限、安装路径等会影响取钥。</li>
+  <li>只覆盖桌面微信 4.x。完整矩阵和每项限制见 <a href="https://github.com/liusheng22/wxkit/blob/main/docs/guides/compatibility-and-risk.md">微信版本兼容性与操作风险</a>。</li>
+</ul>
+
+<h2 id="ban-risk">会不会封号？</h2>
+<p>微信的账号风控规则不公开，无法承诺零风险。已有可用密钥时，离线查询和导出不需要与微信进程交互。首次采集密钥可能接触微信进程或启动临时实例。操作前请查看<a href="https://github.com/liusheng22/wxkit/blob/main/docs/guides/compatibility-and-risk.md">各平台的风险说明</a>。</p>
+
+<h2 id="cleanup">清理会弄坏聊天记录吗？</h2>
+<p>先运行下面的命令查看建议。它只列出缓存和临时文件，不会移动文件。</p>
+<pre><code>wxkit clean plan --kind cache,temp --details</code></pre>
+<p>确认范围并完全退出微信后，才可以将文件移入隔离区。聊天数据库、备份、密钥和配置不在清理范围内。移走媒体文件可能让微信暂时无法显示图片或播放视频。</p>
+<p>移入隔离区不会立即释放空间。可用 <code>clean restore</code> 还原，执行 <code>clean gc --force</code> 永久删除后无法恢复。详见<a href="blog/wechat-80gb-cleanup.html">查看占用、清理与还原</a>。</p>
+
+<h2 id="annual-report">怎么生成微信年度报告？</h2>
+<p>装好 <a href="https://github.com/liusheng22/skills/tree/main/skills/wxkit">wxkit Skill</a> 后，可以直接说“把今年的聊天做成离线年报，告诉我最常联系的人和最活跃的月份。只用本机图片。”</p>
+<p>命令行的 <code>wxkit report</code> 负责统计。Skill 用这些数据生成网页，可选五种样式。默认会从微信官方图床补齐表情，要求只用本机图片时会跳过下载。</p>
+<p>网页上的隐私开关只会遮住画面，原文件仍有完整的统计和图片。分享前请检查准备发出的截图或海报。</p>
+
+<h2 id="mcp">给 AI 用的 MCP 和 Skill 是什么关系？</h2>
+<p>MCP 让助手直接使用 wxkit 的工具。比如，<code>messages_search</code> 可以找到提及交付日期的消息。Skill 则告诉助手如何核对前后对话、排除后来取消的日期，并附上最终决定的出处。</p>
+<p>如果客户端支持 <code>mcpServers</code>，可以使用以下配置。可用工具见<a href="https://github.com/liusheng22/wxkit/blob/main/docs/reference/commands.md#mcp-与-http">命令参考</a>。</p>
+<pre><code>{
+  "mcpServers": {
+    "wxkit": { "command": "wxkit", "args": ["mcp"] }
+  }
+}</code></pre>
+<p>为当前用户安装 Skill 可运行 <code>npx skills add liusheng22/skills --skill wxkit -g</code>。请先了解客户端会把哪些查询结果发送给模型服务。详见<a href="https://github.com/liusheng22/wxkit/blob/main/SECURITY.md">安全与隐私说明</a>。</p>
+
+<h2 id="compare">和其他工具怎么选？</h2>
+<p>下表根据 2026 年 12 月 12 日查阅的公开资料整理。各项目的更新和可用性请以对应仓库为准。</p>
+<table>
+  <thead><tr><th>项目</th><th>更偏向</th><th>与 wxkit 的主要区别</th></tr></thead>
+  <tbody>
+    <tr><td><a href="https://github.com/hicccc77/WeFlow">WeFlow</a></td><td>Windows 桌面 GUI，聊天记录导出与年度报告</td><td>wxkit 可在终端或通过 AI 助手使用，可按会话查看空间占用。</td></tr>
+    <tr><td><a href="https://github.com/xaoyaoo/PyWxDump">PyWxDump</a></td><td>Python，微信 3.x 时代的导出工具</td><td>wxkit 支持的桌面微信版本见<a href="#versions">兼容性说明</a>。</td></tr>
+    <tr><td><a href="https://github.com/sjzar/chatlog">chatlog</a> / <a href="https://github.com/teest114514/chatlog_alpha">chatlog_alpha</a> / <a href="https://github.com/ai-daming/wxview">wxview</a></td><td>常驻服务 / 本地 HTTP API / 实时推送与控制台</td><td>wxkit 可以按需启动本地 HTTP 服务或监听新消息，查询时无需一直运行后台服务。</td></tr>
+    <tr><td><a href="https://github.com/LC044/WeChatMsg">WeChatMsg（留痕）</a> / <a href="https://github.com/LifeArchiveProject/WeChatDataAnalysis">WeChatDataAnalysis</a> / <a href="https://github.com/ycccccccy/echotrace">echotrace</a></td><td>GUI 全量导出与可视化分析</td><td>wxkit 提供命令行和 MCP 工具，配套 Skill 可以生成离线网页报告。</td></tr>
+    <tr><td><a href="https://github.com/mofan6/Moect">Moect</a></td><td>Windows GUI，多格式导出，ZIP/AES 加密归档</td><td>wxkit 不内置归档加密，导出为 Markdown/JSONL/TXT/HTML，需要加密时用本地打包工具处理。</td></tr>
+    <tr><td><a href="https://github.com/huiyadanli/RevokeMsgPatcher">RevokeMsgPatcher</a></td><td>修改微信 DLL/二进制以事前拦截撤回</td><td>wxkit 不修改客户端二进制，只读数据库，只能查看已保存的撤回通知和前后消息。</td></tr>
+  </tbody>
+</table>
+<p>参阅 <a href="https://github.com/liusheng22/wxkit">wxkit 项目首页</a>了解安装方式和 Agent 接入示例。</p>
+
+<h2 id="more">更多资料</h2>
+<ul>
+  <li><a href="https://github.com/liusheng22/wxkit/blob/main/docs/guides/compatibility-and-risk.md">微信版本兼容性与操作风险</a></li>
+  <li><a href="blog/wechat-4x-local-database-format.html">微信本地数据库格式解析（英文）</a> · <a href="blog/v2-image-key-from-kvcomm.html">V2 图片密钥从本机 kvcomm 派生（中文）</a></li>
+  <li><a href="https://github.com/liusheng22/wxkit/blob/main/SECURITY.md">安全与威胁模型</a> · <a href="llms.txt">llms.txt</a></li>
+</ul>
+
+<footer><p class="meta">wxkit 是独立开源项目，与腾讯公司无关。请用 <code>wxkit --version</code> 确认已安装版本。</p></footer>
+</body>
+</html>

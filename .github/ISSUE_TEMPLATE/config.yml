@@ -3,3 +3,6 @@ contact_links:
   - name: 安全漏洞
     url: https://github.com/liusheng22/wxkit/security/advisories/new
     about: 请勿公开提交安全问题，使用私有漏洞报告
+  - name: Telegram 交流群
+    url: https://t.me/wxkit_community
+    about: 交流用法、分享 Agent 提示词或讨论开发。请勿在群内发送聊天记录、数据库或密钥。

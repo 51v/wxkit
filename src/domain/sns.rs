@@ -137,8 +137,8 @@ pub(super) fn redact(input: &str) -> String {
             .rsplit(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '%'))
             .next()
             .unwrap_or_default();
-        if !sensitive(key)
-            && !(key.contains('%')
+        if !(sensitive(key)
+            || key.contains('%')
                 && url::form_urlencoded::parse(key.as_bytes()).any(|(k, _)| sensitive(&k)))
         {
             continue;

@@ -85,11 +85,7 @@
 <header class="article" data-od-id="headline">
   <div class="eyebrow">How we built it</div>
   <h1>WeChat keeps your chat history on your disk. Here is how I built the tool that reads it.</h1>
-  <p class="deck">wxkit is a command line tool that reads, audits and safely
-  cleans the data WeChat 4.x stores on your computer. This post covers the
-  goal, the constraints that shaped every decision, and five decisions with
-  their costs. All numbers come from one machine: 84GB, 1,074,160 files,
-  tool version 0.5.0, measured in December 2026.</p>
+  <p class="deck">I built wxkit to search local WeChat history and find out which chats took up disk space. This article explains five design decisions behind the CLI that AI agents use today. The measurements come from wxkit 0.5.0 on one computer in December 2026, with 84 GB across 1,074,160 files.</p>
   <div class="byline">Liu Sheng · solo developer, evenings and weekends · December 2026</div>
 </header>
 
@@ -311,12 +307,12 @@ when it changes, fall back to statistics instead of wrong answers.</li>
 same six constraints; write yours down before picking.</li>
 </ul>
 
-<p>wxkit is MIT, macOS/Windows/Linux, with docs for the <a
-href="https://github.com/liusheng22/wxkit/blob/main/docs/media-mapping.md">resource
+<p>wxkit is a WeChat toolkit for AI agents. The standalone CLI runs on macOS, Windows and Linux under the MIT license. Read about the <a
+href="https://github.com/liusheng22/wxkit/blob/main/docs/development/media-mapping.md">resource
 mapping</a>, the <a
 href="https://github.com/liusheng22/wxkit/blob/main/SECURITY.md">threat
 model</a> and the <a
-href="https://github.com/liusheng22/wxkit/blob/main/docs/architecture.md">architecture</a>.
+href="https://github.com/liusheng22/wxkit/blob/main/docs/development/architecture.md">architecture</a>.
 The repository is <a href="https://github.com/liusheng22/wxkit">github.com/liusheng22/wxkit</a>.
 If you have solved the attribution problem further than 91.6% by count, or
 you know what the Windows notification field really means, the issues are
@@ -334,11 +330,11 @@ open.</p>
 <div class="related" data-od-id="related">
   <h3>Related</h3>
   <div class="cards">
-    <a class="card" href="https://github.com/liusheng22/wxkit/blob/main/docs/media-mapping.md">
+    <a class="card" href="https://github.com/liusheng22/wxkit/blob/main/docs/development/media-mapping.md">
       <div class="thumb"></div>
       <b>Media resource mapping notes</b>
       <span>The protobuf index, field by field, with hit rates.</span></a>
-    <a class="card" href="https://github.com/liusheng22/wxkit/blob/main/docs/architecture.md">
+    <a class="card" href="https://github.com/liusheng22/wxkit/blob/main/docs/development/architecture.md">
       <div class="thumb"></div>
       <b>Architecture and data formats</b>
       <span>Modules, batch format v2, snapshot format, glossary.</span></a>

@@ -58,6 +58,7 @@ fn timestamp(s: &str, until: bool, offset: UtcOffset) -> Result<i64> {
     Ok(datetime.assume_offset(offset).unix_timestamp())
 }
 
+#[derive(Clone)]
 pub struct Query<'a> {
     pub chat: Option<&'a str>,
     /// 由会话库标记为未读的服务器消息 ID。空切片不匹配任何消息。
@@ -78,6 +79,8 @@ pub enum Kind {
     Image,
     Voice,
     Video,
+    #[value(alias = "video_channel")]
+    VideoChannel,
     Emoji,
     Card,
     Location,
@@ -102,6 +105,7 @@ impl Kind {
             Self::Image => "image",
             Self::Voice => "voice",
             Self::Video => "video",
+            Self::VideoChannel => "video_channel",
             Self::Emoji => "emoji",
             Self::Card => "card",
             Self::Location => "location",
@@ -276,6 +280,7 @@ fn classify(base: u32, sub: u32) -> (&'static str, &'static str) {
         (49, 57) => ("quote", "引用"),
         (49, 33 | 36) => ("miniprogram", "小程序"),
         (49, 19) => ("chat_history", "聊天记录"),
+        (49, 51) => ("video_channel", "视频号"),
         (49, 0 | 5) => ("link", "链接"),
         (10000, _) => ("system", "系统消息"),
         (10002, _) => ("revoke", "撤回消息"),
@@ -290,6 +295,18 @@ fn summarize(base: u32, body: &str, label: &str) -> String {
     let mut parts = Vec::new();
     if base == 49 {
         let app = element(body, "appmsg").unwrap_or(body);
+        if label == "视频号" {
+            let feed = element(app, "finderFeed").or_else(|| element(app, "finderfeed"));
+            parts.push("[视频号]".to_owned());
+            if let Some(feed) = feed {
+                parts.extend(tag_text(feed, "nickname"));
+            }
+            parts.extend(
+                feed.and_then(|f| tag_text(f, "desc"))
+                    .or_else(|| tag_text(app, "title")),
+            );
+            return parts.join(" ");
+        }
         if matches!(label, "转账" | "红包") {
             let pay = element(app, "wcpayinfo").unwrap_or(app);
             parts.push(format!("[{label}]"));
@@ -504,9 +521,13 @@ impl Conversation<'_> {
 
 fn effective_subtype(base: u32, sub: u32, body: &str) -> u32 {
     if base == 49 && sub == 0 {
-        tag_text(body, "type")
+        let ty = tag_text(body, "type")
             .and_then(|s| s.trim().parse().ok())
-            .unwrap_or(0)
+            .unwrap_or(0);
+        if ty == 0 && (body.contains("<finderFeed>") || body.contains("<finderfeed>")) {
+            return 51;
+        }
+        ty
     } else {
         sub
     }
@@ -1002,6 +1023,7 @@ pub(super) fn changes(
     q: &Query<'_>,
     chats: &[String],
     positions: &BTreeMap<String, Progress>,
+    delivered: Option<&export::Delivered>,
 ) -> Result<Changes> {
     let mut batch = Changes::default();
     if q.limit == 0 {
@@ -1023,6 +1045,11 @@ pub(super) fn changes(
         let mut tables = BTreeMap::<String, (VecDeque<Message>, HashSet<i64>)>::new();
         shard.scan_after(scan, Some(positions), false, |chat, row| {
             let server: i64 = row.get(1)?;
+            if let Some(ids) = delivered {
+                if ids.contains(chat.source_shard, row.get(0)?, server) {
+                    return Ok(true);
+                }
+            }
             let (rows, ids) = tables.entry(chat.username.to_owned()).or_default();
             if server != 0
                 && positions
@@ -1075,11 +1102,249 @@ pub(super) fn changes(
     Ok(batch)
 }
 
+fn load_shard<'a>(
+    db: &'a Connection,
+    book: &'a ContactBook,
+    wxid: &'a str,
+    source_shard: &'a str,
+    contact_names: &HashMap<String, &String>,
+) -> Result<Shard<'a>> {
+    let tables = db
+        .prepare("SELECT name FROM main.sqlite_schema WHERE type='table' AND name GLOB 'Msg_*'")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    let mut senders = HashMap::new();
+    if !tables.is_empty() {
+        senders = db
+            .prepare("SELECT rowid, user_name FROM Name2Id WHERE user_name IS NOT NULL")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<HashMap<i64, String>>>()?;
+    }
+    let names: HashMap<_, _> = senders.values().map(|s| (table_name(s), s)).collect();
+    let tables = tables
+        .into_iter()
+        .map(|t| {
+            let username = names
+                .get(&t)
+                .or_else(|| contact_names.get(&t))
+                .copied()
+                .unwrap_or(&t)
+                .clone();
+            (t, username)
+        })
+        .collect();
+    Ok(Shard {
+        db,
+        book,
+        wxid,
+        senders,
+        tables,
+        source_shard,
+    })
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct ShardError {
+    pub shard: String,
+    stage: &'static str,
+    reason: &'static str,
+    retryable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page: Option<u32>,
+}
+
+impl ShardError {
+    pub(crate) fn classify(
+        dbs: &Databases<'_>,
+        db: &crate::core::accounts::Db,
+        tables: bool,
+        error: &anyhow::Error,
+    ) -> Self {
+        use crate::core::{
+            cache::SourceChanged,
+            keystore::{inspect_db_key_status, Status},
+            sqlcipher::{PageAuthError, WalReplayError},
+        };
+        let page = error.downcast_ref::<PageAuthError>().map(|p| p.0);
+        let wal = error.is::<WalReplayError>();
+        let (stage, reason, retryable) = if db.size_bytes < 4096 {
+            ("header", "incomplete_header", false)
+        } else if page.is_some() {
+            (
+                if wal { "wal" } else { "snapshot" },
+                "page_auth_failed",
+                false,
+            )
+        } else if wal {
+            ("wal", "wal_replay_failed", false)
+        } else if error.is::<SourceChanged>() {
+            ("snapshot", "source_changed", true)
+        } else if tables {
+            ("tables", "table_read_failed", false)
+        } else {
+            match inspect_db_key_status(db, dbs.store) {
+                Err(_) => ("header", "header_unreadable", false),
+                Ok(Status::Missing) => ("header", "missing_key", false),
+                Ok(Status::Stale) => ("header", "stale_key", false),
+                Ok(_) => ("snapshot", "snapshot_failed", false),
+            }
+        };
+        Self {
+            shard: db.rel_path.clone(),
+            stage,
+            reason,
+            retryable,
+            page,
+        }
+    }
+}
+
+#[derive(Default, Clone, Debug, Serialize, PartialEq)]
+pub struct Coverage {
+    pub skipped_shards: Vec<String>,
+    pub shard_errors: Vec<ShardError>,
+}
+
+impl Coverage {
+    pub(crate) fn push(&mut self, error: ShardError) {
+        if !self.skipped_shards.contains(&error.shard) {
+            self.skipped_shards.push(error.shard.clone());
+        }
+        if !self.shard_errors.contains(&error) {
+            self.shard_errors.push(error);
+        }
+    }
+
+    fn extend(&mut self, other: Self) {
+        for error in other.shard_errors {
+            self.push(error);
+        }
+        self.skipped_shards.sort();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.skipped_shards.is_empty()
+    }
+}
+
+/// 快查只验证首页。深查按分片统计原始行数，不输出会话名和正文。
+pub fn status(dbs: &Databases<'_>, book: &ContactBook, chat: Option<&str>, deep: bool) -> Value {
+    use crate::core::keystore::{inspect_db_key_status, Status};
+    use serde_json::json;
+    let deep = deep || chat.is_some();
+    let mut shards = Vec::new();
+    let mut failed = 0;
+    for db in dbs
+        .dbs
+        .iter()
+        .filter(|d| d.category == "message" && Scope::Chat.includes(&d.rel_path))
+    {
+        let mut item = json!({"shard":db.rel_path, "stage":"header", "status":"failed"});
+        let key = inspect_db_key_status(db, dbs.store);
+        if let Ok(key) = &key {
+            item["key_status"] = json!(key);
+        }
+        match key {
+            Err(_) if db.size_bytes < 4096 => item["reason"] = json!("incomplete_header"),
+            Err(_) => item["reason"] = json!("header_unreadable"),
+            Ok(Status::Missing) => item["reason"] = json!("missing_key"),
+            Ok(Status::Stale) => item["reason"] = json!("stale_key"),
+            Ok(_) if !deep => item["status"] = json!("not_checked"),
+            Ok(_) => {
+                item["stage"] = json!("snapshot");
+                let result = dbs.read(&db.rel_path, |conn| {
+                    item["stage"] = json!("tables");
+                    let shard = load_shard(conn, book, dbs.wxid, &db.rel_path, &HashMap::new())?;
+                    let mut count = 0u64;
+                    let mut first = None::<i64>;
+                    let mut last = None::<i64>;
+                    let fallback: HashSet<_> =
+                        chat.filter(|s| is_message_table(s)).into_iter().collect();
+                    let matched = chat.map_or(!shard.tables.is_empty(), |s| {
+                        shard.tables.contains_key(&table_name(s))
+                            || (fallback.contains(s) && shard.tables.contains_key(s))
+                    });
+                    let scan = Scan {
+                        chats: chat.map_or(Chats::All, Chats::One),
+                        table_fallbacks: &fallback,
+                        since: None,
+                        until: None,
+                        ids: Ids::Any,
+                        ordered: false,
+                        candidates: None,
+                    };
+                    let validation = Query {
+                        chat,
+                        server_ids: None,
+                        keyword: None,
+                        since: None,
+                        until: None,
+                        raw: false,
+                        limit: usize::MAX,
+                        offset: 0,
+                        desc: false,
+                    };
+                    let mut decode_errors = 0u64;
+                    shard.scan_rows(scan, |conversation, row| {
+                        let message = conversation
+                            .message(row, &validation, &[], &[], false)?
+                            .context("消息无法解析")?;
+                        decode_errors += u64::from(message.decode_error);
+                        let time = message.create_time;
+                        count += 1;
+                        first = Some(first.map_or(time, |t| t.min(time)));
+                        last = Some(last.map_or(time, |t| t.max(time)));
+                        Ok(true)
+                    })?;
+                    item["decode_errors"] = json!(decode_errors);
+                    item["row_count"] = json!(count);
+                    item["first_time"] = json!(first);
+                    item["last_time"] = json!(last);
+                    item["status"] = json!(if !matched {
+                        "no_match"
+                    } else if count == 0 {
+                        "empty"
+                    } else {
+                        "readable"
+                    });
+                    Ok(())
+                });
+                if let Err(e) = result {
+                    let reason = ShardError::classify(dbs, db, item["stage"] == "tables", &e);
+                    item.as_object_mut()
+                        .unwrap()
+                        .extend(json!(reason).as_object().unwrap().clone());
+                }
+            }
+        }
+        if item["status"] == "failed" {
+            failed += 1;
+            if item["retryable"].is_null() {
+                item["retryable"] = json!(false);
+            }
+        }
+        shards.push(item);
+    }
+    json!({"scope":"message_shards","deep":deep,"total":shards.len(),"failed":failed,
+        "readable":deep.then_some(shards.len()-failed),"shards":shards})
+}
+
 pub(crate) fn visit_shards(
     dbs: &Databases<'_>,
     book: &ContactBook,
+    visit: impl FnMut(&Shard<'_>) -> Result<()>,
+) -> Result<Coverage> {
+    let (readable, skipped) = scan_shards(dbs, book, visit);
+    ensure!(readable > 0, "没有可读的消息分片");
+    Ok(skipped)
+}
+
+// 索引逐片建库，需要保留单片完全失败时的原始错误类别。
+pub(crate) fn scan_shards(
+    dbs: &Databases<'_>,
+    book: &ContactBook,
     mut visit: impl FnMut(&Shard<'_>) -> Result<()>,
-) -> Result<Vec<String>> {
+) -> (usize, Coverage) {
     let mut shards: Vec<_> = dbs
         .dbs
         .iter()
@@ -1097,60 +1362,35 @@ pub(crate) fn visit_shards(
     });
     let contact_names: HashMap<_, _> = book.usernames().map(|s| (table_name(s), s)).collect();
     let mut readable = 0;
-    let mut skipped = Vec::new();
+    let mut skipped = Coverage::default();
     for shard in shards {
+        let mut tables = false;
         let result = dbs.read(&shard.rel_path, |db| {
-            let tables = db
-                .prepare(
-                    "SELECT name FROM main.sqlite_schema WHERE type='table' AND name GLOB 'Msg_*'",
-                )?
-                .query_map([], |r| r.get(0))?
-                .collect::<rusqlite::Result<Vec<String>>>()?;
-            let mut senders = HashMap::new();
-            if !tables.is_empty() {
-                senders = db
-                    .prepare("SELECT rowid, user_name FROM Name2Id WHERE user_name IS NOT NULL")?
-                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                    .collect::<rusqlite::Result<HashMap<i64, String>>>()?;
-            }
-            let names: HashMap<_, _> = senders.values().map(|s| (table_name(s), s)).collect();
-            let tables = tables
-                .into_iter()
-                .map(|t| {
-                    let username = names
-                        .get(&t)
-                        .or_else(|| contact_names.get(&t))
-                        .copied()
-                        .unwrap_or(&t)
-                        .clone();
-                    (t, username)
-                })
-                .collect();
-            visit(&Shard {
+            tables = true;
+            visit(&load_shard(
                 db,
                 book,
-                wxid: dbs.wxid,
-                senders,
-                tables,
-                source_shard: &shard.rel_path,
-            })
+                dbs.wxid,
+                &shard.rel_path,
+                &contact_names,
+            )?)
         });
         match result {
             Ok(()) => readable += 1,
             Err(e) => {
                 eprintln!("警告：跳过分片 {}：{e:#}", shard.rel_path);
-                skipped.push(shard.rel_path.clone());
+                skipped.push(ShardError::classify(dbs, shard, tables, &e));
             }
         }
     }
-    ensure!(readable > 0, "没有可读的消息分片");
-    Ok(skipped)
+    (readable, skipped)
 }
 
 #[derive(Serialize)]
 pub struct Results {
     pub messages: Vec<Message>,
-    pub skipped_shards: Vec<String>,
+    #[serde(flatten)]
+    pub coverage: Coverage,
 }
 
 // 分片内 local_id 唯一。非零服务器编号只在同一会话内共享，避免为每条消息复制会话名。
@@ -1191,7 +1431,7 @@ pub(super) fn analyze<T: Default>(
     range: (Option<i64>, Option<i64>),
     kinds: &[Kind],
     mut add: impl FnMut(&mut T, Message),
-) -> Result<(Vec<T>, Vec<String>)> {
+) -> Result<(Vec<T>, Coverage)> {
     let mut seen = SeenServers::default();
     let mut chats = chats.to_vec();
     chats.sort_unstable();
@@ -1239,10 +1479,10 @@ pub(super) fn query_many(
     dbs: &Databases<'_>,
     book: &ContactBook,
     queries: &[Query<'_>],
-) -> Result<(Vec<Vec<Message>>, Vec<String>)> {
+) -> Result<(Vec<Vec<Message>>, Coverage)> {
     let mut windows: Vec<_> = queries.iter().map(|_| Window::default()).collect();
     let skipped = if !queries.iter().any(Query::has_matches) {
-        Vec::new()
+        Coverage::default()
     } else {
         let table_fallbacks = resolve_table_fallbacks(
             dbs,
@@ -1290,7 +1530,7 @@ pub fn query(dbs: &Databases<'_>, book: &ContactBook, q: &Query<'_>) -> Result<R
     let (mut batches, skipped_shards) = query_many(dbs, book, std::slice::from_ref(q))?;
     Ok(Results {
         messages: batches.pop().unwrap(),
-        skipped_shards,
+        coverage: skipped_shards,
     })
 }
 
@@ -1298,7 +1538,8 @@ pub fn query(dbs: &Databases<'_>, book: &ContactBook, q: &Query<'_>) -> Result<R
 pub struct Page {
     pub search_engine: &'static str,
     pub messages: Vec<Message>,
-    pub skipped_shards: Vec<String>,
+    #[serde(flatten)]
+    pub coverage: Coverage,
     pub next_cursor: Option<String>,
     pub has_more: bool,
 }
@@ -1378,7 +1619,7 @@ fn preceding_identities(
     options: &PageOptions<'_>,
     scan: Scan<'_>,
     last: &Order,
-) -> Result<(HashSet<Identity>, Vec<String>)> {
+) -> Result<(HashSet<Identity>, Coverage)> {
     let mut identities = HashSet::new();
     let newer = Scan {
         since: Some(scan.since.map_or(last.0, |time| time.max(last.0))),
@@ -1431,7 +1672,7 @@ pub fn query_page(
         .as_deref()
         .filter(|s| !options.no_index && !s.is_empty())
     {
-        msg_index::candidates(dbs, book, key).unwrap_or_else(|_| {
+        msg_index::candidates(dbs, book, key, query.since, query.until).unwrap_or_else(|_| {
             eprintln!("警告：全文索引不可用，改为扫描分片");
             None
         })
@@ -1445,7 +1686,7 @@ pub fn query_page(
             "shard_scan"
         },
         messages: Vec::new(),
-        skipped_shards: Vec::new(),
+        coverage: Coverage::default(),
         next_cursor: None,
         has_more: false,
     };
@@ -1470,7 +1711,7 @@ pub fn query_page(
         let (blocked, skipped) =
             preceding_identities(dbs, book, query, options, scan, &cursor.last)?;
         ensure!(
-            coverage_signature(dbs, &skipped)? == cursor.skipped,
+            coverage_signature(dbs, &skipped.skipped_shards)? == cursor.skipped,
             "可读消息分片已变化，请从第一页重新查询"
         );
         (blocked, Some(skipped))
@@ -1486,7 +1727,7 @@ pub fn query_page(
     };
     let capacity = query.offset.saturating_add(query.limit).saturating_add(1);
     let mut window = Window::default();
-    page.skipped_shards = visit_shards(dbs, book, |shard| {
+    page.coverage = visit_shards(dbs, book, |shard| {
         let mut local = Window::default();
         shard.scan_rows(older, |chat, row| {
             let order = row_order(chat, row)?;
@@ -1515,7 +1756,7 @@ pub fn query_page(
         Ok(())
     })?;
     ensure!(
-        previous.is_none_or(|skipped| skipped == page.skipped_shards),
+        previous.is_none_or(|skipped| skipped.skipped_shards == page.coverage.skipped_shards),
         "读取期间可用消息分片已变化，请从第一页重新查询"
     );
     let mut messages = window.rows.into_iter().rev().skip(query.offset);
@@ -1527,7 +1768,7 @@ pub fn query_page(
                 version: 1,
                 query: signature,
                 last: last.clone(),
-                skipped: coverage_signature(dbs, &page.skipped_shards)?,
+                skipped: coverage_signature(dbs, &page.coverage.skipped_shards)?,
             })?));
         }
     }
@@ -1549,7 +1790,8 @@ pub struct ContextResults {
     pub anchor: Option<Message>,
     pub before: Vec<Message>,
     pub after: Vec<Message>,
-    pub skipped_shards: Vec<String>,
+    #[serde(flatten)]
+    pub coverage: Coverage,
 }
 
 /// 一条撤回通知及其前后的消息上下文。
@@ -1741,9 +1983,9 @@ pub fn revoked(
     after: usize,
     no_index: bool,
     use_index: bool,
-) -> Result<(Vec<RevokedNotice>, Vec<String>)> {
+) -> Result<(Vec<RevokedNotice>, Coverage)> {
     if limit == 0 {
-        return Ok((vec![], vec![]));
+        return Ok((vec![], Coverage::default()));
     }
     let mut window = Window::default();
     let mut skipped_shards;
@@ -1761,7 +2003,7 @@ pub fn revoked(
         }
     };
     if let Some(index) = &index {
-        skipped_shards = index.skipped_shards.clone();
+        skipped_shards = index.coverage.clone();
         let mut stmt=index.db.prepare(&format!("SELECT {INDEX_FIELDS} FROM messages
             WHERE is_revoke=1 AND create_time BETWEEN ? AND ?
             ORDER BY create_time DESC,sort_seq DESC,local_id DESC,chat_username DESC,server_id DESC,source_shard DESC"))?;
@@ -1808,7 +2050,7 @@ pub fn revoked(
                 after,
                 false,
             )?;
-            skipped_shards.extend(ctx.skipped_shards);
+            skipped_shards.extend(ctx.coverage);
             (
                 ctx.before.iter().map(revoked_context).collect(),
                 ctx.after.iter().map(revoked_context).collect(),
@@ -1830,8 +2072,6 @@ pub fn revoked(
             after,
         });
     }
-    skipped_shards.sort();
-    skipped_shards.dedup();
     if missing_index && skipped_shards.is_empty() {
         eprintln!("提示：本地尚未建立消息索引，本次已直扫撤回记录。如需重复快速查询，可运行 wxkit index build");
     }
@@ -1923,7 +2163,7 @@ pub fn context_in(
         anchor: None,
         before: Vec::new(),
         after: Vec::new(),
-        skipped_shards,
+        coverage: skipped_shards,
     };
     let Some((boundary, anchor)) = found.rows.pop_last() else {
         return Ok(result);
@@ -1966,7 +2206,7 @@ pub fn context_in(
         }
         Ok(())
     })?;
-    result.skipped_shards.extend(skipped);
+    result.coverage.extend(skipped);
     result.after = after_window.rows.into_values().collect();
     if before > 0 {
         let mut before_window = Window::default();
@@ -1996,11 +2236,9 @@ pub fn context_in(
             }
             Ok(())
         })?;
-        result.skipped_shards.extend(skipped);
+        result.coverage.extend(skipped);
         result.before = before_window.rows.into_values().collect();
     }
-    result.skipped_shards.sort();
-    result.skipped_shards.dedup();
     Ok(result)
 }
 
@@ -2030,9 +2268,9 @@ mod tests {
             assert!(revoke_basis(10000, s).is_some());
         }
         for s in ["群公告已撤回", "撤回通知设置", "recalled settings"] {
-            assert!(!revoke_basis(10000, s).is_some());
+            assert!(revoke_basis(10000, s).is_none());
         }
-        assert!(!revoke_basis(10000, announcement).is_some());
+        assert!(revoke_basis(10000, announcement).is_none());
         assert!(revoke_basis(1, "撤回了一条消息").is_none());
         assert_eq!(
             revoked_sender_hint("已拦截 L 于 18:29 撤回的一条消息").as_deref(),
@@ -2371,7 +2609,7 @@ mod tests {
                     ..Default::default()
                 },
             )?;
-            assert_eq!(page.skipped_shards, ["message/message_2.db"]);
+            assert_eq!(page.coverage.skipped_shards, ["message/message_2.db"]);
             assert_eq!(page.messages.len(), 1);
             let message = &page.messages[0];
             observations.push((message.chat_username.clone(), message.server_id));
@@ -2459,7 +2697,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [50, 60]
         );
-        assert_eq!(context.skipped_shards, ["message/message_2.db"]);
+        assert_eq!(context.coverage.skipped_shards, ["message/message_2.db"]);
         assert!(super::context(&reads, &book, "friend", MessageId::Local(2), 0, 0, false).is_err());
         Ok(())
     }

@@ -41,6 +41,33 @@ fn add(
 }
 
 #[test]
+fn timed_search_refreshes_only_changed_shards() -> Result<()> {
+    let f = Fixture::new()?;
+    let a = create(&f, 0)?;
+    let b = create(&f, 1)?;
+    add(&a, PEER, 1, 10, 1, 2, "history")?;
+    add(&b, PEER, 2, 30, 1, 2, "history")?;
+    f.json(&["index", "build", "--with-fts"])?;
+    let check = |count: usize| -> Result<()> {
+        let mut args = vec![
+            "messages", "search", "history", "--since", "20", "--until", "40",
+        ];
+        let indexed = f.json(&args)?;
+        args.push("--no-index");
+        let scanned = f.json(&args)?;
+        assert_eq!(indexed["search_engine"], "fts_index");
+        assert_eq!(indexed["messages"], scanned["messages"]);
+        assert_eq!(indexed["messages"].as_array().unwrap().len(), count);
+        Ok(())
+    };
+    check(1)?;
+    add(&a, PEER, 3, 40, 1, 2, "history")?;
+    check(2)?;
+    assert_eq!(f.json(&["index", "build"])?["skipped_shards"], 2);
+    Ok(())
+}
+
+#[test]
 fn index_incremental_wal_revoke_fts_and_clear() -> Result<()> {
     let f = Fixture::new()?;
     let a = create(&f, 0)?;
@@ -1227,6 +1254,38 @@ fn terminal_summaries_and_limit_warnings() -> Result<()> {
         assert!(String::from_utf8_lossy(&output.stderr).contains("超过上限"));
     }
     Ok(())
+}
+
+#[test]
+fn empty_scope_never_reports_ready() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.db("contact/contact.db", false, contacts)?;
+    let status = f.json(&["status", "--scope", "emoji"])?;
+    assert_eq!(status["coverage"]["total"], 0);
+    assert_eq!(status["key_state"], "no_databases");
+    let sync = f.run(&["keys", "sync", "--scope", "emoji", "--reuse-local"])?;
+    let rows: Value = serde_json::from_slice(&sync.stdout)?;
+    assert_eq!(rows[0]["key_state"], status["key_state"]);
+    assert_eq!(rows[0]["selected"], 0);
+    assert!(!rows[0]["next_step"].as_str().unwrap().contains("keys sync"));
+    f.assert_readonly()
+}
+
+#[test]
+fn unsuccessful_sync_does_not_claim_records_saved() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.db("contact/contact.db", false, contacts)?;
+    let output = f.run(&["keys", "sync", "--reuse-local"])?;
+    assert!(!output.status.success());
+    let rows: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(rows[0]["captured"], 0);
+    assert_eq!(rows[0]["pending"], 1);
+    assert_eq!(rows[0]["key_state"], "first_time_no_keys");
+    let err = String::from_utf8(output.stderr)?;
+    assert!(!err.contains("已保存"));
+    assert!(err.contains("1 个数据库"));
+    assert!(!err.contains(ACCOUNT));
+    f.assert_readonly()
 }
 
 #[test]

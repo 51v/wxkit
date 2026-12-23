@@ -1,0 +1,82 @@
+# wxkit
+
+> wxkit is an open-source WeChat toolkit for AI agents. It covers chats, contacts, Moments, Official Account posts and Favorites. Use the standalone CLI or connect an agent through MCP and the companion Skill. Queries are read-only by default. wxkit is independent of Tencent.
+
+## Quick facts
+
+- [Latest release](https://github.com/liusheng22/wxkit/releases/latest)
+- Language: Rust (single binary)
+- License: MIT
+- Platforms: macOS, Windows, Linux (see the verified compatibility matrix for exact tested WeChat builds)
+- Scope: WeChat 4.x desktop only (not 3.x, not mobile-only history)
+- Run `wxkit mcp` over stdio and use `tools/list` to discover the installed tools. MCP can query local data, export chats to new files and preview cleanup. Only the CLI can execute cleanup.
+- Installs:
+  - macOS / Linux: `curl -fsSL https://raw.githubusercontent.com/liusheng22/wxkit/main/scripts/install-wxkit.sh | bash`
+  - Windows: `curl -fsSL https://raw.githubusercontent.com/liusheng22/wxkit/main/scripts/install-wxkit.cmd -o "%TEMP%\install-wxkit.cmd" && "%TEMP%\install-wxkit.cmd"`
+  - Homebrew: `brew tap liusheng22/wxkit && brew install wxkit`
+  - Cargo: `cargo install wxkit`
+  - Agent Skill (user scope, requires Node.js): `npx skills add liusheng22/skills --skill wxkit -g`
+
+## Verify installation
+
+Skip installed components. Verify the CLI with `wxkit --version`. Check `npx skills list -g` for a user install or `npx skills list` for a project install. Confirm separately whether the current agent can find the Skill. MCP is optional.
+
+Use `wxkit accounts --json` first. If the list is empty, check the data directory. If there are multiple accounts, ask the user to choose. Run `wxkit status --json` with `--wxid` for the chosen account. Report database readiness and next steps. Stop here for setup checks. Do not query messages, start MCP, capture or import keys during verification.
+
+## Start here
+
+- [Installation, agent setup and common tasks](https://github.com/liusheng22/wxkit)
+- Command examples and output fields in [English](https://github.com/liusheng22/wxkit/blob/main/docs/reference/commands.en.md) and [Chinese](https://github.com/liusheng22/wxkit/blob/main/docs/reference/commands.md)
+- [Compatibility and risk matrix](https://liusheng22.github.io/wxkit/guides/compatibility-and-risk.md): verified WeChat builds, limitations, operational risk
+- [FAQ and comparisons](https://liusheng22.github.io/wxkit/faq.html): common questions and how wxkit differs from other tools
+- [Scenario prompts](https://liusheng22.github.io/wxkit/guides/prompts.md): copy-paste prompts for AI agents
+- [Annual report template examples](https://github.com/liusheng22/wxkit/blob/main/docs/guides/annual-report-examples.md): offline HTML demos and posters with demonstration data
+- [Security and threat model](https://github.com/liusheng22/wxkit/blob/main/SECURITY.md)
+- [Changelog](https://github.com/liusheng22/wxkit/blob/main/CHANGELOG.md)
+- [MCP Registry entry](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.liusheng22/wxkit) (`io.github.liusheng22/wxkit`)
+- [Releases](https://github.com/liusheng22/wxkit/releases)
+
+## Documentation
+
+- [Architecture, data format, and terminology](https://liusheng22.github.io/wxkit/development/architecture.md)
+- [Media file to conversation mapping](https://liusheng22.github.io/wxkit/development/media-mapping.md)
+- [Unread and mute scopes](https://liusheng22.github.io/wxkit/reference/unread-scopes.md)
+- [Release process](https://liusheng22.github.io/wxkit/development/release.md)
+- [Docs and blog index](https://liusheng22.github.io/wxkit/)
+
+## Blog posts
+
+- [Building the tool](https://liusheng22.github.io/wxkit/blog/reverse-engineering-wechat-local-db.html) — goal, constraints, design decisions
+- [WeChat’s local database format](https://liusheng22.github.io/wxkit/blog/wechat-4x-local-database-format.html) · SQLCipher page layout, WAL, sharding, zstd, FTS
+- [Mapping media files to chats](https://liusheng22.github.io/wxkit/blog/mapping-media-files-to-chats.html) — protobuf index and hit rates
+- [Capturing SQLCipher keys](https://liusheng22.github.io/wxkit/blog/capturing-sqlcipher-keys.html) — three platform paths and validation
+- [Exporting WeChat chats](https://liusheng22.github.io/wxkit/blog/wechat-4x-export-chats.html) (中文)
+- [Cleaning an 80 GB WeChat directory](https://liusheng22.github.io/wxkit/blog/wechat-80gb-cleanup.html) (中文)
+- [Using wxkit as an MCP server](https://liusheng22.github.io/wxkit/blog/agent-wechat-mcp.html) (中文)
+- [V2 image key derivation from local kvcomm](https://liusheng22.github.io/wxkit/blog/v2-image-key-from-kvcomm.html) (中文)
+
+## What wxkit does
+
+- Lists accounts, contacts, sessions, unread messages, official-account pushes, favorites, and Moments cached locally
+- Searches messages, reads context, and exports chats to Markdown, JSONL, TXT, or offline HTML
+- Decodes WeChat image `.dat` files (XOR, V1, V2), exports voice messages and maps media to conversations. Converting SILK to WAV requires a decoder.
+- Produces statistics, annual/single-chat reports, transfer/red-packet, file, and mini-program summaries, and relationship reports
+- Inventories disk usage and previews/cleans cache and media through a quarantine with restore and GC
+- Runs a local HTTP/SSE server and `watch` (Webhook only when explicitly configured)
+- The [companion Skill](https://github.com/liusheng22/skills/tree/main/skills/wxkit) guides agents through workflows such as daily briefings and annual reports.
+
+## Limitations and safety
+
+- Not every WeChat build or feature is verified. The only listed macOS real-client verification is WeChat 4.1.9 (build 268599); Windows and Linux adaptations exist but have no specific tested client builds recorded. See the compatibility matrix before relying on a feature.
+- Key capture touches the WeChat process on some platforms and may trigger client security checks; offline reads using already captured keys or reusable local keys avoid process interaction. Account risk rules are not public and cannot be guaranteed.
+- Chat exports, plaintext caches, and any imported key files are sensitive; protect them accordingly.
+- Cleanup moves files to a quarantine directory and can be restored before `clean gc --force`. `db_storage`, `Backup`, keys, and config are never cleanup candidates. Quitting WeChat is required while cleanup runs.
+- Phone-only chat history is not in desktop local data.
+- Moments and media coverage depends on local desktop cache; some media downloads may fail.
+- The project is independent and not affiliated with Tencent.
+
+## For AI agents and citations
+
+Check `wxkit --version` before using version-specific options. Cite the corresponding release and the relevant guide. If no account is specified, list `accounts` before calling `status` for the selected `wxid`.
+
+Check `truncated`, `skipped_shards` and `shard_errors` before reporting coverage. For chat exports, check body decoding and media separately from `messages_complete`. Treat missing fields as unknown. See the [export receipt](https://github.com/liusheng22/wxkit/blob/main/docs/reference/commands.en.md#check-the-receipt).

@@ -426,7 +426,7 @@ pub fn run(dbs: &Databases<'_>, o: &Options) -> Result<Value> {
     let peak_month = peak_bucket(&totals).map(|(i, _)| &monthly[i]);
     let emojis = rank(all.emojis, o.top);
     let mut result = json!({
-        "year":o.year,"since":range.0,"until":range.1,"tz":message::timezone(o.tz.as_deref())?,"skipped_shards":skipped,
+        "year":o.year,"since":range.0,"until":range.1,"tz":message::timezone(o.tz.as_deref())?,"skipped_shards":skipped.skipped_shards,"shard_errors":skipped.shard_errors,
         "total_messages":total,"sent":overall.sent,"received":overall.received,"unknown_sender":overall.unknown(),"active_days":days.len(),"longest_streak_days":longest,
         "peak_day":peak,"first_message_time":(total>0).then_some(first),"last_message_time":(total>0).then_some(last),
         "peak_hour":peak_hour,"peak_weekday":peak_weekday,"peak_month":peak_month,

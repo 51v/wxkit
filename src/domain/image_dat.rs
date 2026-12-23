@@ -12,6 +12,7 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 const V1: &[u8] = b"\x07\x08V1\x08\x07";
@@ -27,11 +28,20 @@ const MAGIC: &[(&str, &[u8])] = &[
     ("tif", b"MM\0*"),
 ];
 
+type Candidate = ([u8; 16], Option<u8>);
+
+struct Fallback {
+    root: PathBuf,
+    account: String,
+    keys: OnceLock<Vec<Candidate>>,
+}
+
 #[derive(Default)]
 pub struct Keys {
     aes: Option<[u8; 16]>,
     xor: Option<u8>,
-    candidates: Vec<([u8; 16], Option<u8>)>,
+    candidates: Vec<Candidate>,
+    fallback: Option<Fallback>,
 }
 
 impl Keys {
@@ -67,7 +77,7 @@ impl Keys {
         Ok(Self {
             aes,
             xor,
-            candidates: Vec::new(),
+            ..Self::default()
         })
     }
 }
@@ -150,7 +160,7 @@ pub(super) fn clean_id(id: &str) -> &str {
         .map_or(id, |(base, _)| base)
 }
 
-fn candidates(root: &Path, id: &str) -> Vec<([u8; 16], Option<u8>)> {
+fn candidates(root: &Path, id: &str) -> Vec<Candidate> {
     let clean = clean_id(id);
     let mut keys = Vec::new();
     for code in kvcomm_codes(root) {
@@ -321,7 +331,11 @@ impl Keys {
                     }
                 }
             }
-            keys.candidates.extend(candidates(root, id));
+            keys.fallback = Some(Fallback {
+                root: root.to_owned(),
+                account: id.to_owned(),
+                keys: OnceLock::new(),
+            });
         }
         Ok(keys)
     }
@@ -330,7 +344,13 @@ impl Keys {
         let mut failure = anyhow::Error::new(MissingKey(
             "未找到通过验证的 V2 密钥，请检查 kvcomm、--aes-key 或 WXKIT_IMAGE_AES_KEY",
         ));
-        for &(aes, xor) in &self.candidates {
+        // 缓存通过当前文件校验时不访问候选目录。批量处理仅在首次回退时读取。
+        let fallback = self.fallback.iter().flat_map(|source| {
+            source
+                .keys
+                .get_or_init(|| candidates(&source.root, &source.account))
+        });
+        for &(aes, xor) in self.candidates.iter().chain(fallback) {
             ensure!(bytes.len() >= 31, "V2 图片头部或 AES 段截断");
             // 首块只用于快速排除，必须再对当前文件执行完整解密和结构校验。
             let mut head: [u8; 16] = bytes[15..31].try_into()?;
@@ -849,6 +869,43 @@ mod tests {
         ] {
             assert!(decode(bad.to_vec(), &keys).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn cached_image_skips_directory_scan_and_failed_validation_falls_back() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("xwechat_files");
+        fs::create_dir_all(root.join("demo"))?;
+        let data = tmp.path().join("data");
+        let plain = b"GIF89a1234567890\x00;";
+        let saved = b"0123456789abcdef";
+        let input = encrypted(V2, saved, plain, 16, 2, false);
+        let sample = root.join("demo/sample.dat");
+        fs::write(&sample, &input)?;
+        set_key(
+            &root,
+            &data,
+            "demo",
+            &sample,
+            Keys::parse(Some("0123456789abcdef"), Some("5a"))?,
+        )?;
+        let keys = Keys::resolve(&root, &data, Some("demo"), None, None)?;
+        let fallback = &keys.fallback.as_ref().unwrap().keys;
+        assert_eq!(decode(input, &keys)?.bytes, plain);
+        assert_eq!(decode(plain.to_vec(), &keys)?.bytes, plain);
+        assert!(fallback.get().is_none());
+
+        let dir = tmp.path().join("app_data/net/kvcomm");
+        fs::create_dir_all(&dir)?;
+        let entry = dir.join("key_90_demo.statistic");
+        fs::write(&entry, [])?;
+        let other = candidates(&root, "demo")[0].0;
+        let alternate = encrypted(V2, &other, plain, 16, 2, false);
+        assert_eq!(decode(alternate.clone(), &keys)?.bytes, plain);
+        assert!(fallback.get().is_some());
+        fs::remove_file(entry)?;
+        assert_eq!(decode(alternate, &keys)?.bytes, plain);
         Ok(())
     }
 

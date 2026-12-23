@@ -5,6 +5,46 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)（0.x 阶段：新增能力升 minor，修复升 patch）。
 
+## [0.10.1] - 2026-12-19
+
+本版修复了部分 macOS 用户更新微信后无法同步数据库密钥的问题。检查账号状态时，即使某个消息库太小、读不出完整的第一页，也能看到其他库的检查结果。
+
+### 问题修复
+
+- macOS 上可以自动识别安装在“应用程序”目录中的 `微信.app`。如果同时存在 `WeChat.app`，仍优先使用后者。
+- 同步未获取到密钥时，不再提示已保存密钥，也不会据此判断微信未登录或版本不兼容。数据库解密和索引报错会区分密钥缺失（`missing_key`）和密钥失效（`stale_key`）。
+- 所选范围内没有数据库时，`status` 返回 `no_databases`，不再误报 `ready`。
+- `status`、`keys status` 和 `db list` 会将不足一页的消息库标记为 `incomplete_header`。`status --json` 在 `coverage.incomplete_header` 中单独统计这些库，避免将其计入可读或密钥异常的数量。
+
+### 兼容性说明
+
+macOS 微信 4.2.1（构建号 270692）的单账号测试中，20 个数据库均成功导出。17 个通过整库完整性检查，另外 3 个全文索引库仅通过逐表检查。测试期间微信曾提示重新登录，原因尚未确认。构建号 270691 尚未验证。
+
+## [0.10.0] - 2026-12-18
+
+本版重点改进大批量聊天导出。中断后可以续传，缺失的媒体可以单独重试。导出结果会分别说明消息是否截断、正文是否解码成功、媒体是否找到。
+
+### 新增功能
+
+- `messages export` 新增 `--progress`。大批量导出使用 `--incremental --append --resume` 分批保存，意外中断后用原命令继续。
+- JSONL 导出支持 `--with-media`。首次就带媒体的增量导出，可以在追加时用 `--retry-media` 重新查找本机缺失的图片、语音和视频。
+- 导出结果新增 `file_sha256`、`truncated` 和 `messages_complete`。即使没有截断或跳过消息库，也请核对正文解码异常条数和媒体缺失数。正文异常按本次写入（`decode_error_count`）和整个文件（`decode_error_total`）分别统计。
+- 用 `wxkit messages status --deep` 检查每个消息库的可读性、条数、时间范围和正文异常。MCP 新增 `messages_status`，HTTP 新增 `GET /api/v1/messages/status`。部分查询、报告和全量导出未读到的消息库及原因列在 `shard_errors` 中。
+- 账号列表显示消息库数量和最近修改时间。消息查询支持筛选视频号卡片，并补充小程序信息。
+
+### 问题修复与性能改进
+
+- 修复 Windows 上部分预分配的微信数据库回放 WAL 时误报页数异常，导致整份消息库被跳过的问题（#2）。感谢 @RuiZhang-cn 的贡献。
+- 检测到不足一页的消息库时阻止不完整结果覆盖已有导出。创建快照时缩短检查源文件变化的时间，减少不必要的重试。
+- 修复增量导出遗漏后来补入的低编号历史消息的问题。首次导出没有消息也会保存文件和检查点。续传会核对目标文件、时区和导出选项。
+- 搜索复用有效的全文索引，按时间范围缩小查询范围。增量导出分批写入以降低峰值内存，批量处理图片时减少重复查找密钥的次数。
+
+### 升级提示
+
+- 旧版 JSONL 增量文件可用于恢复消息标识。旧检查点缺少正文异常累计值时，`decode_error_total` 为 `null`，表示未知。
+- 旧版 Markdown 和 TXT 增量导出需要重建检查点。建议保留原文件，换一个输出路径重新导出。
+- 旧消息索引会在下次同步时自动重建，首次查询可能耗时更长。
+
 ## [0.9.0] - 2026-12-14
 
 ### Added
@@ -17,7 +57,7 @@
 - `messages export --format html` 支持 `--with-media`，增量导出可用 `--incremental`。`watch` 监听新消息，`voice` 导出或本地转写语音。
 - `sns` 支持读取、搜索、导出本地朋友圈动态和查询互动通知，MCP 提供 `sns_list`、`sns_search`、`sns_notifications`。
 - `media decrypt` 支持单文件、目录和 XOR、V1、V2 图片。`messages attachments --decrypt` 可解密选定附件。
-- 新增[微信版本兼容性与操作风险对比](docs/compatibility-and-risk.md)。
+- 新增[微信版本兼容性与操作风险对比](docs/guides/compatibility-and-risk.md)。
 - `media key set/status/clear` 按账号离线校验和保存 V2 图片密钥。独立解密、附件解密和聊天导出共享密钥优先级。
 - V2 图片自动从本机 `kvcomm` 离线派生并校验。`media key derive` 可保存通过验证的密钥。支持带尾随数据的 JPEG。
 - `sns media` 下载指定动态的媒体。`sns export --format html --media` 和 Markdown 导出可引用本地媒体。空列表给出缓存诊断。

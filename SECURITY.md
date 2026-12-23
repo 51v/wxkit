@@ -5,7 +5,7 @@ wxkit 直接操作用户的微信本地数据（数据库密钥、消息库、�
 
 ## 数据边界
 
-各平台实测范围、进程接触方式和可逆性见[微信版本兼容性与操作风险](docs/compatibility-and-risk.md)。
+各平台实测范围、进程接触方式和可逆性见[微信版本兼容性与操作风险](docs/guides/compatibility-and-risk.md)。
 
 | 位置 | wxkit 的行为 |
 | --- | --- |

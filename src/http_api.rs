@@ -217,6 +217,7 @@ const ROUTES: &[(&str, &str, &str)] = &[
         "contacts list",
         "kind label limit offset",
     ),
+    ("/api/v1/messages/status", "messages status", "chat deep"),
     ("/api/v1/contacts/search", "contacts search", "query limit"),
     ("/api/v1/contacts/detail", "contacts detail", "query"),
     (
@@ -360,6 +361,7 @@ fn query_cli(command: &str, params: &Params) -> Option<Cli> {
             match name.as_str() {
                 "query" | "keyword" => continue,
                 "raw"
+                | "deep"
                 | "desc"
                 | "include_hidden"
                 | "with_comments"
@@ -573,6 +575,8 @@ impl Server {
         s.write_all(payload)
     }
     fn handle(&self, mut s: TcpStream) -> io::Result<()> {
+        // 部分平台会继承监听套接字的非阻塞模式，分段请求须等待剩余首部。
+        s.set_nonblocking(false)?;
         s.set_write_timeout(Some(Duration::from_secs(5)))?;
         let Some(Request {
             host,
@@ -829,9 +833,9 @@ mod tests {
         options.bind = "127.0.0.1:0".parse()?;
         let mut handle = bind(&options, Some(dir.path()), None)?;
         let mut s = TcpStream::connect(handle.address)?;
-        s.write_all(
-            b"GET /health HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer abc\r\n\r\n",
-        )?;
+        s.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\n")?;
+        thread::sleep(Duration::from_millis(60));
+        s.write_all(b"Authorization: Bearer abc\r\n\r\n")?;
         let mut response = String::new();
         s.read_to_string(&mut response)?;
         assert!(response.starts_with("HTTP/1.1 200"));

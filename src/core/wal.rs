@@ -70,16 +70,25 @@ pub fn replay(
     db: &mut Vec<u8>,
     wal: &[u8],
     page_size: usize,
+    decode: impl FnMut(u32, &[u8]) -> Result<Vec<u8>>,
+) -> Result<()> {
+    let base_pages = db.len() / page_size;
+    replay_with_base_pages(db, wal, page_size, base_pages, decode)
+}
+
+pub fn replay_with_base_pages(
+    db: &mut Vec<u8>,
+    wal: &[u8],
+    page_size: usize,
+    source_pages: usize,
     mut decode: impl FnMut(u32, &[u8]) -> Result<Vec<u8>>,
 ) -> Result<()> {
     for tx in collect_wal_transactions(wal, page_size) {
         let count = tx.db_size_after as usize;
         let length = count.checked_mul(page_size).context("WAL 提交页数溢出")?;
-        // 防止损坏的小帧声称需要分配数 TB。SQLite 可跳过一页锁字节区。
-        ensure!(
-            count <= db.len() / page_size + tx.pages.len() + 1,
-            "WAL 提交页数异常"
-        );
+        // 防止损坏的小帧声称需要分配数 TB。SQLite 可跳过一页锁字节区，预分配库也可能在源库尾部保留全零页。
+        let base_pages = (db.len() / page_size).max(source_pages);
+        ensure!(count <= base_pages + tx.pages.len() + 1, "WAL 提交页数异常");
         let mut decoded = Vec::with_capacity(tx.pages.len());
         for (page_no, image) in tx.pages {
             ensure!(page_no <= tx.db_size_after, "WAL 页号越界");

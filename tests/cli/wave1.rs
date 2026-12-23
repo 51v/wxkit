@@ -727,7 +727,7 @@ fn sns_mcp_calls_read_the_selected_snapshot() -> Result<()> {
         .map(serde_json::from_str)
         .collect::<serde_json::Result<Vec<Value>>>()?;
     replies.sort_by_key(|reply| reply["id"].as_u64().unwrap_or(u64::MAX));
-    assert_eq!(replies[0]["result"]["tools"].as_array().unwrap().len(), 38);
+    assert_eq!(replies[0]["result"]["tools"].as_array().unwrap().len(), 39);
     let rows = |i: usize| {
         serde_json::from_str::<Value>(replies[i]["result"]["content"][0]["text"].as_str().unwrap())
     };

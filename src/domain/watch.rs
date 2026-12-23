@@ -207,7 +207,14 @@ impl Watcher {
         let batch = if initial && baseline {
             message::Changes::default()
         } else {
-            message::changes(&dbs, &book, &q, &self.chats, &self.checkpoint.positions)?
+            message::changes(
+                &dbs,
+                &book,
+                &q,
+                &self.chats,
+                &self.checkpoint.positions,
+                None,
+            )?
         };
         let mut count = 0;
         let delivered = batch.rows.into_iter().try_for_each(|m| -> Result<()> {

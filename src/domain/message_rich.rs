@@ -53,6 +53,29 @@ pub(super) fn forwarded(body: &str) -> Vec<Value> {
 
 pub(super) fn meta(kind: &str, body: &str) -> Option<Value> {
     let mut value = match kind {
+        "video_channel" => {
+            let nodes = elements(body)?;
+            let feed = nodes
+                .iter()
+                .find(|n| n.name.eq_ignore_ascii_case("finderFeed"))?;
+            let field = |name: &str| {
+                feed.children
+                    .iter()
+                    .map(|&i| &nodes[i])
+                    .find(|n| n.name.eq_ignore_ascii_case(name))?
+                    .text(body)
+            };
+            // 微信标识可能超过 JavaScript 的安全整数范围，保留原字符串。
+            json!({"feed_id":field("objectId").or_else(||field("id")),
+                "author":field("nickname"),"username":field("username"),
+                "title":field("title").or_else(||tag_text(body,"title")),
+                "desc":field("desc"),"create_time":field("createtime").and_then(|t|t.parse::<i64>().ok())})
+        }
+        "miniprogram" => {
+            let app = element(body, "weappinfo")?;
+            json!({"title":tag_text(body,"title"),"app_id":tag_text(app,"appid"),
+                "username":tag_text(app,"username"),"name":tag_text(body,"sourcedisplayname")})
+        }
         "quote" => {
             let r = element(body, "refermsg")?;
             json!({"display_name":tag_text(r,"displayname"),"username":tag_text(r,"chatusr").or_else(||tag_text(r,"fromusr")),"content":tag_text(r,"content"),"server_id":tag_text(r,"svrid").and_then(|s|s.parse::<i64>().ok())})
@@ -155,6 +178,9 @@ mod tests {
     use super::*;
     #[test]
     fn structured_metadata() {
+        assert_eq!(meta("miniprogram","<appmsg><title>订单</title><weappinfo><appid>wx123</appid><username>demo</username></weappinfo></appmsg>"),
+            Some(json!({"title":"订单","app_id":"wx123","username":"demo"})));
+        assert!(meta("video_channel", "<finderFeed><bad>").is_none());
         let quote=meta("quote","<refermsg><displayname>A</displayname><content>hey</content><svrid>123</svrid></refermsg>").unwrap();
         assert_eq!(
             quote,

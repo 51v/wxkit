@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WeChat 4.x on desktop: the local database format, explained</title>
+<title>How WeChat stores data on desktop</title>
 <style>
   :root{
     --ink:#1a1d21; --paper:#fcfcf9; --muted:#6b7280; --rule:#d8d5cc; --accent:#0f62fe;
@@ -84,12 +84,8 @@
 
 <header class="article" data-od-id="headline">
   <div class="eyebrow">Explainer</div>
-  <h1>WeChat 4.x on desktop: the local database format, explained</h1>
-  <p class="deck">Nine encrypted SQLite files, one table per conversation,
-  message bodies compressed with zstd, and a full-text index you can rebuild.
-  A field guide to what is actually on your disk, written for engineers who
-  would rather understand the format than trust a tool that claims to handle
-  it.</p>
+  <h1>How WeChat stores data on desktop</h1>
+  <p class="deck">Where does WeChat store each conversation, and why can a search miss messages? This guide follows a message from a local SQLite database through decompression and indexing.</p>
   <div class="byline">Liu Sheng · writes CLI tools in Rust · December 2026</div>
 </header>
 
@@ -257,7 +253,7 @@ files: a table of messages, a table of resources with protobuf
 encodes the resource's md5, which is the media filename on disk. This is how
 a tool can attribute a file to a conversation without parsing message
 bodies. Details in the <a
-href="https://github.com/liusheng22/wxkit/blob/main/docs/media-mapping.md">mapping
+href="https://github.com/liusheng22/wxkit/blob/main/docs/development/media-mapping.md">mapping
 notes</a>.</p>
 
 <p><code>message_fts.db</code> is a full-text index, 1.2GB on my machine. It

@@ -2,22 +2,22 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.liusheng22/wxkit",
   "title": "wxkit",
-  "description": "微信 4.x 本地只读数据引擎。提供 38 个 MCP 工具，可查聊天记录、未读消息、联系人、朋友圈、公众号、收藏和磁盘占用，支持统计分析，不改原库、不发消息。",
+  "description": "为 AI Agent 打造的微信工具箱。搜索和导出聊天记录，查询联系人、朋友圈、公众号与收藏，统计聊天活动，查看磁盘占用和清理建议。",
   "_meta": {
     "io.modelcontextprotocol.registry/publisher-provided": {
-      "tools": ["accounts","clean_plan","contacts_announcements","contacts_detail","contacts_labels","contacts_list","contacts_members","contacts_search","extras_files","extras_mini","extras_money","favorites_list","favorites_search","index_status","messages_attachments","messages_context","messages_export","messages_list","messages_revoked","messages_search","mp_list","mp_search","new_messages","relations_awaiting","relations_bonds","sessions_list","sns_list","sns_notifications","sns_search","stats","stats_report","status","storage_chats","storage_diff","storage_files","storage_summary","unread","voice_status"]
+      "tools": ["accounts","clean_plan","contacts_announcements","contacts_detail","contacts_labels","contacts_list","contacts_members","contacts_search","extras_files","extras_mini","extras_money","favorites_list","favorites_search","index_status","messages_attachments","messages_context","messages_export","messages_list","messages_revoked","messages_search","messages_status","mp_list","mp_search","new_messages","relations_awaiting","relations_bonds","sessions_list","sns_list","sns_notifications","sns_search","stats","stats_report","status","storage_chats","storage_diff","storage_files","storage_summary","unread","voice_status"]
     }
   },
   "repository": {
     "url": "https://github.com/liusheng22/wxkit",
     "source": "github"
   },
-  "version": "0.9.0",
+  "version": "0.10.1",
   "packages": [
     {
       "registryType": "cargo",
       "identifier": "wxkit",
-      "version": "0.9.0",
+      "version": "0.10.1",
       "transport": {
         "type": "stdio"
       }
