@@ -13,12 +13,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # This fork runs CI on ubuntu and windows only: macos-latest runners
-        # are frequently unavailable ("The job was not acquired by Runner of
-        # type hosted"), which cancelled the job and failed every run.
-        # Restore macos-latest here if you need macOS coverage.
-        os: [ubuntu-latest, windows-latest]
+        os: [macos-latest, ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    # macOS runner capacity on public repos is often exhausted, which cancels
+    # the job ("The job was not acquired by Runner of type hosted") without
+    # running a single step. Keep macOS coverage, but do not let that
+    # infrastructure failure fail the whole run.
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     defaults:
       run:
         shell: bash
