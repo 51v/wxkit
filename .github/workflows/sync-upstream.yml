@@ -17,23 +17,7 @@ jobs:
   sync:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout fork
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          fetch-depth: 0
-
-      - name: Merge upstream main
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git remote add upstream https://github.com/liusheng22/wxkit.git
-          git fetch upstream
-          git checkout main
-          if git merge-base --is-ancestor upstream/main HEAD; then
-            echo "Already up to date with upstream/main."
-            exit 0
-          fi
-          git merge --no-edit upstream/main
-          git push origin main
+      - name: Sync fork with upstream via GitHub API
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh repo sync 51v/wxkit --branch main
