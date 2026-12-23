@@ -13,13 +13,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
+        # macos-latest (arm64) jobs on this fork were repeatedly cancelled
+        # with "The job was not acquired by Runner of type hosted" because
+        # arm64 macOS capacity is constrained, so use the Intel macOS runner.
+        os: [macos-15-intel, ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    # macOS runner capacity on public repos is often exhausted, which cancels
-    # the job ("The job was not acquired by Runner of type hosted") without
-    # running a single step. Keep macOS coverage, but do not let that
-    # infrastructure failure fail the whole run.
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     defaults:
       run:
         shell: bash
